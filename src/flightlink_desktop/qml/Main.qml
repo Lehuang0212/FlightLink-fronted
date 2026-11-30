@@ -30,7 +30,7 @@ ApplicationWindow {
     minimumWidth: isAuthed ? 1024 : 360
     minimumHeight: isAuthed ? 640 : 480
     visible: true
-    title: qsTr("FlightLink Desktop 1.0")
+    title: qsTr("FlightLink Desktop V1.1")
     color: Theme.bg
     flags: Qt.Window | Qt.FramelessWindowHint
 
@@ -142,7 +142,7 @@ ApplicationWindow {
                 }
 
                 Label {
-                    text: qsTr("1.0")
+                    text: qsTr("V1.1")
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontSm
                     color: Theme.text3
@@ -151,28 +151,21 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
 
                 // Global search pill (authenticated only)
-                TextField {
+                AppTextField {
                     id: globalSearchInput
                     objectName: "globalSearchInput"
                     visible: root.isAuthed
                     Layout.preferredWidth: Math.min(340, Math.max(200, root.width * 0.28))
                     Layout.preferredHeight: 30
+                    pill: true
                     placeholderText: qsTr("搜索端口组、端口或日志（Ctrl+K）")
-                    font.family: Theme.fontSans
                     font.pixelSize: Theme.fontSm
-                    color: Theme.text
                     text: root.workspaceVm ? root.workspaceVm.globalSearchQuery : ""
                     onTextEdited: if (root.workspaceVm) root.workspaceVm.setGlobalSearchQuery(text)
                     Keys.onEscapePressed: {
                         if (root.workspaceVm)
                             root.workspaceVm.clearGlobalSearch()
                         globalSearchInput.focus = false
-                    }
-                    background: Rectangle {
-                        radius: Theme.radiusPill
-                        color: Theme.field
-                        border.width: globalSearchInput.activeFocus ? 2 : 0
-                        border.color: Theme.primary
                     }
                 }
 

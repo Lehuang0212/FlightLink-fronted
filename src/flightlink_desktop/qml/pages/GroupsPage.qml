@@ -47,23 +47,16 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            TextField {
+            AppTextField {
                 id: filterSearchInput
                 objectName: "groupsSearchInput"
                 Layout.preferredWidth: 220
                 Layout.preferredHeight: Theme.controlHeight
+                pill: true
                 placeholderText: qsTr("按名称、端口或 SYSID 筛选")
-                font.family: Theme.fontSans
                 font.pixelSize: Theme.fontSm
-                color: Theme.text
                 text: root.workspaceVm ? root.workspaceVm.groupQuery : ""
                 onTextEdited: if (root.workspaceVm) root.workspaceVm.setGroupsFilter(text, root.workspaceVm.groupFilter)
-                background: Rectangle {
-                    radius: Theme.radiusPill
-                    color: Theme.field
-                    border.width: filterSearchInput.activeFocus ? 2 : 0
-                    border.color: Theme.primary
-                }
             }
 
             RowLayout {

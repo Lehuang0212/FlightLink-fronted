@@ -11,6 +11,34 @@ FocusScope {
     visible: Boolean(opsVm && opsVm.dialogOpen)
     focus: visible
 
+    function syncFieldsFromVm() {
+        if (!root.opsVm)
+            return
+        if (nameField.text !== root.opsVm.draftName)
+            nameField.text = root.opsVm.draftName
+        if (dtuField.text !== root.opsVm.draftDtuPort)
+            dtuField.text = root.opsVm.draftDtuPort
+        if (gcsField.text !== root.opsVm.draftGcsPort)
+            gcsField.text = root.opsVm.draftGcsPort
+    }
+
+    Component.onCompleted: syncFieldsFromVm()
+
+    onVisibleChanged: {
+        if (visible) {
+            syncFieldsFromVm()
+            nameField.forceActiveFocus()
+        }
+    }
+
+    Connections {
+        target: root.opsVm
+        ignoreUnknownSignals: true
+        function onDialogChanged() {
+            root.syncFieldsFromVm()
+        }
+    }
+
     Shortcut {
         sequences: [StandardKey.Cancel]
         context: Qt.WindowShortcut
@@ -103,22 +131,16 @@ FocusScope {
                     Layout.fillWidth: true
                     spacing: 4
                     Text { text: qsTr("端口组名称"); font.family: Theme.fontSans; font.pixelSize: Theme.fontSm; color: Theme.text2 }
-                    TextField {
+                    AppTextField {
                         id: nameField
                         objectName: "groupNameInput"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 0
-                        Layout.preferredHeight: Theme.controlHeight
                         placeholderText: qsTr("例如：一号机")
-                        text: root.opsVm ? root.opsVm.draftName : ""
+                        hasError: Boolean(root.opsVm && root.opsVm.fieldErrors.name)
+                        KeyNavigation.tab: dtuField
                         onTextEdited: if (root.opsVm) root.opsVm.updateDraft(text, dtuField.text, gcsProtoCombo.currentText, gcsField.text)
-                        background: Rectangle {
-                            radius: Theme.radiusField
-                            color: Theme.field
-                            border.width: (root.opsVm && root.opsVm.fieldErrors.name) || nameField.activeFocus ? 2 : 0
-                            border.color: (root.opsVm && root.opsVm.fieldErrors.name) ? Theme.bad : Theme.primary
-                        }
                     }
                     Text {
                         visible: Boolean(root.opsVm && root.opsVm.fieldErrors.name)
@@ -151,23 +173,17 @@ FocusScope {
                                 color: Theme.text2
                             }
                         }
-                        TextField {
+                        AppTextField {
                             id: dtuField
                             objectName: "dtuPortInput"
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             Layout.preferredWidth: 0
-                            Layout.preferredHeight: Theme.controlHeight
+                            mono: true
                             placeholderText: qsTr("1–65535，例如 5760")
-                            font.family: Theme.fontMono
-                            text: root.opsVm ? root.opsVm.draftDtuPort : ""
+                            hasError: Boolean(root.opsVm && root.opsVm.fieldErrors.dtu_port)
+                            KeyNavigation.tab: gcsProtoCombo
                             onTextEdited: if (root.opsVm) root.opsVm.updateDraft(nameField.text, text, gcsProtoCombo.currentText, gcsField.text)
-                            background: Rectangle {
-                                radius: Theme.radiusField
-                                color: Theme.field
-                                border.width: (root.opsVm && root.opsVm.fieldErrors.dtu_port) || dtuField.activeFocus ? 2 : 0
-                                border.color: (root.opsVm && root.opsVm.fieldErrors.dtu_port) ? Theme.bad : Theme.primary
-                            }
                         }
                     }
                     Text {
@@ -194,25 +210,19 @@ FocusScope {
                             Layout.preferredHeight: Theme.controlHeight
                             model: ["tcp", "udp"]
                             currentIndex: root.opsVm && root.opsVm.draftGcsProtocol === "udp" ? 1 : 0
+                            KeyNavigation.tab: gcsField
                             onActivated: if (root.opsVm) root.opsVm.updateDraft(nameField.text, dtuField.text, currentText, gcsField.text)
                         }
-                        TextField {
+                        AppTextField {
                             id: gcsField
                             objectName: "gcsPortInput"
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             Layout.preferredWidth: 0
-                            Layout.preferredHeight: Theme.controlHeight
+                            mono: true
                             placeholderText: qsTr("1–65535，例如 14552")
-                            font.family: Theme.fontMono
-                            text: root.opsVm ? root.opsVm.draftGcsPort : ""
+                            hasError: Boolean(root.opsVm && root.opsVm.fieldErrors.gcs_port)
                             onTextEdited: if (root.opsVm) root.opsVm.updateDraft(nameField.text, dtuField.text, gcsProtoCombo.currentText, text)
-                            background: Rectangle {
-                                radius: Theme.radiusField
-                                color: Theme.field
-                                border.width: (root.opsVm && root.opsVm.fieldErrors.gcs_port) || gcsField.activeFocus ? 2 : 0
-                                border.color: (root.opsVm && root.opsVm.fieldErrors.gcs_port) ? Theme.bad : Theme.primary
-                            }
                         }
                     }
                     Text {

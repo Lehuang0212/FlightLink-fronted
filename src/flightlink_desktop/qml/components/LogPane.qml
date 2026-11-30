@@ -10,6 +10,7 @@ Rectangle {
     required property var logModel
     property string title: ""
     property string subtitle: ""
+    property string errorMessage: ""
     property bool showGroupBadge: false
 
     radius: Theme.radiusPanel
@@ -112,6 +113,27 @@ Rectangle {
                     border.width: 1
                     border.color: Theme.divider
                 }
+            }
+        }
+
+        // Distinct poll error banner (never conflate request failure with empty log buffer)
+        Rectangle {
+            objectName: "logErrorBanner"
+            visible: root.errorMessage.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: errLbl.implicitHeight + 10
+            radius: Theme.radiusTag
+            color: Theme.badBg
+
+            Text {
+                id: errLbl
+                anchors.fill: parent
+                anchors.margins: 5
+                elide: Text.ElideRight
+                text: qsTr("日志请求失败：%1").arg(root.errorMessage)
+                font.family: Theme.fontSans
+                font.pixelSize: Theme.fontXs
+                color: Theme.bad
             }
         }
 
@@ -218,10 +240,12 @@ Rectangle {
             Text {
                 anchors.centerIn: parent
                 visible: !root.logModel || root.logModel.count === 0
-                text: qsTr("暂无新日志（仅保留最近 500 行实时缓冲）")
+                text: root.errorMessage.length > 0
+                    ? qsTr("日志拉取失败，等待下次轮询重试")
+                    : qsTr("暂无新日志（仅保留最近 500 行实时缓冲）")
                 font.family: Theme.fontSans
                 font.pixelSize: Theme.fontSm
-                color: Theme.text3
+                color: root.errorMessage.length > 0 ? Theme.bad : Theme.text3
             }
 
             // Floating "new logs" jump button when scroll is paused

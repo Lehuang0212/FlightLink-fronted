@@ -269,6 +269,9 @@ Item {
                                     font.family: Theme.fontMono
                                     font.pixelSize: Theme.fontSm
                                     color: Theme.text
+                                    selectionColor: Theme.primaryContainer
+                                    selectedTextColor: Theme.textOnPrimaryContainer
+                                    placeholderTextColor: Theme.text3
                                     background: null
                                 }
                             }

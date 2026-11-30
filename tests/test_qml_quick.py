@@ -44,6 +44,7 @@ def test_qml_keyboard_shortcuts_via_qt_quick_test(tmp_path: Path) -> None:
     assert "PASS   : FlightLinkQmlTests::DetailAndShellResponsive::test_shell_sidebar_narrows_at_1280_and_shortcuts_navigate()" in output
     assert "PASS   : FlightLinkQmlTests::HistorySaveStates::test_retry_button_only_visible_for_failed_and_hidden_for_saved_and_source_gaps()" in output
     assert "PASS   : FlightLinkQmlTests::CloseConfirmDialog::test_close_dialog_fits_compact_window_and_emits_actions()" in output
+    assert "PASS   : FlightLinkQmlTests::GroupFormDialogContrast::test_inputs_keep_high_contrast_under_dark_palette_and_sync_edit_reload()" in output
 
 
 def test_minimal_qguiapplication_window_launch_and_clean_exit(tmp_path: Path) -> None:

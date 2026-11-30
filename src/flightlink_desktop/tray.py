@@ -480,7 +480,7 @@ class TrayController(QObject):
             if self._backend is None:
                 self._backend = _Win32TrayBackend(
                     icon_path=self._icon_path,
-                    tooltip="FlightLink Desktop 1.0（点击恢复界面）",
+                    tooltip="FlightLink Desktop V1.1（点击恢复界面）",
                     on_restore=self._internalRestore.emit,
                     on_quit=self._internalQuit.emit,
                 )

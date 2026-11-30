@@ -14,6 +14,7 @@ src_dir = project_root / "src"
 qml_src = src_dir / "flightlink_desktop" / "qml"
 assets_src = src_dir / "flightlink_desktop" / "assets"
 ico_path = assets_src / "flightlink.ico"
+version_info_path = project_root / "packaging" / "version_info.txt"
 pyside_dir = Path(PySide6.__file__).resolve().parent
 
 datas = [
@@ -113,6 +114,7 @@ exe = EXE(
     upx=False,
     console=False,
     icon=str(ico_path) if ico_path.is_file() else None,
+    version=str(version_info_path) if version_info_path.is_file() else None,
     disable_windowed_traceback=False,
 )
 

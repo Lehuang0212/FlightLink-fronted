@@ -1,3 +1,3 @@
-"""FlightLink Desktop 1.0 package."""
+"""FlightLink Desktop V1.1 package."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"

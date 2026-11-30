@@ -38,8 +38,8 @@ def sha256_file(path: Path) -> str:
 
 
 def main() -> int:
-    tag = sys.argv[1] if len(sys.argv) > 1 else "FlightLinkDesktop-v1.0"
-    version = sys.argv[2] if len(sys.argv) > 2 else "1.0.0"
+    tag = sys.argv[1] if len(sys.argv) > 1 else "FlightLinkDesktop-v1.1"
+    version = sys.argv[2] if len(sys.argv) > 2 else "1.1.0"
 
     if not (DIST_BUNDLE / "FlightLinkDesktop.exe").is_file():
         raise FileNotFoundError(
@@ -63,14 +63,27 @@ def main() -> int:
     setup_exe = RELEASE_DIR / f"{tag}-Setup.exe"
     assert setup_exe.is_file(), f"Expected installer missing: {setup_exe}"
 
-    digest = sha256_file(setup_exe)
-    checksums = RELEASE_DIR / "SHA256SUMS.txt"
-    checksums.write_text(f"{digest}  {setup_exe.name}\n", encoding="utf-8")
+    portable_base = RELEASE_DIR / f"{tag}-win64-portable"
+    portable_zip = Path(shutil.make_archive(str(portable_base), "zip", root_dir=str(DIST_BUNDLE.parent), base_dir=DIST_BUNDLE.name))
+    assert portable_zip.is_file(), f"Expected portable zip missing: {portable_zip}"
 
-    size_mb = setup_exe.stat().st_size / (1024 * 1024)
-    print(f"Installer built: {setup_exe} ({size_mb:.2f} MiB)")
-    print(f"SHA-256        : {digest}")
-    print(f"Checksums file : {checksums}")
+    setup_digest = sha256_file(setup_exe)
+    zip_digest = sha256_file(portable_zip)
+    exe_digest = sha256_file(DIST_BUNDLE / "FlightLinkDesktop.exe")
+    checksums = RELEASE_DIR / f"SHA256SUMS-{tag}.txt"
+    checksums.write_text(
+        f"{setup_digest}  {setup_exe.name}\n"
+        f"{zip_digest}  {portable_zip.name}\n"
+        f"{exe_digest}  FlightLinkDesktop.exe\n",
+        encoding="utf-8",
+    )
+
+    print(f"Installer built : {setup_exe} ({setup_exe.stat().st_size / (1024 * 1024):.2f} MiB)")
+    print(f"Portable built  : {portable_zip} ({portable_zip.stat().st_size / (1024 * 1024):.2f} MiB)")
+    print(f"Setup SHA-256   : {setup_digest}")
+    print(f"Zip SHA-256     : {zip_digest}")
+    print(f"EXE SHA-256     : {exe_digest}")
+    print(f"Checksums file  : {checksums}")
     return 0
 
 

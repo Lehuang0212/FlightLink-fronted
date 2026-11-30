@@ -300,10 +300,13 @@ Flickable {
                     Item { Layout.fillWidth: true }
 
                     Text {
-                        text: root.workspaceVm ? root.workspaceVm.detailTelemetryNote : ""
+                        objectName: "detailTelemetryStatusLabel"
+                        text: root.workspaceVm && root.workspaceVm.detailError
+                            ? qsTr("请求失败：%1").arg(root.workspaceVm.detailError)
+                            : (root.workspaceVm ? root.workspaceVm.detailTelemetryNote : "")
                         font.family: Theme.fontSans
                         font.pixelSize: Theme.fontSm
-                        color: Theme.text3
+                        color: root.workspaceVm && root.workspaceVm.detailError ? Theme.bad : Theme.text3
                     }
                 }
 
@@ -571,6 +574,7 @@ Flickable {
                     Layout.minimumWidth: 0
                     title: qsTr("MAVLink-Router systemd 服务日志")
                     subtitle: qsTr("systemd")
+                    errorMessage: root.workspaceVm ? (root.workspaceVm.detailRouterLogsError || "") : ""
                     logModel: root.workspaceVm ? root.workspaceVm.detailRouterLogsModel : null
                 }
 
@@ -583,6 +587,7 @@ Flickable {
                     Layout.minimumWidth: 0
                     title: qsTr("MAVProxy 会话日志")
                     subtitle: qsTr("session")
+                    errorMessage: root.workspaceVm ? (root.workspaceVm.detailMavproxyLogsError || "") : ""
                     logModel: root.workspaceVm ? root.workspaceVm.detailMavproxyLogsModel : null
                 }
             }

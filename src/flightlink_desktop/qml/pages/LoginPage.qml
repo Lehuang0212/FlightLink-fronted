@@ -121,7 +121,7 @@ FocusScope {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     elide: Text.ElideRight
-                    text: qsTr("FlightLink Desktop 1.0")
+                    text: qsTr("FlightLink Desktop V1.1")
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontXl
                     font.weight: Font.Medium
@@ -146,27 +146,16 @@ FocusScope {
                         Layout.minimumWidth: 0
                         spacing: 8
 
-                        TextField {
+                        AppTextField {
                             id: serverInput
                             objectName: "serverInput"
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             Layout.preferredWidth: 0
-                            Layout.preferredHeight: Theme.controlHeight
+                            mono: true
                             placeholderText: qsTr("https://host 或 http://127.0.0.1:8000")
-                            font.family: Theme.fontMono
-                            font.pixelSize: Theme.fontSm
-                            color: Theme.text
-                            selectByMouse: true
-                            activeFocusOnTab: true
                             KeyNavigation.tab: probeButton
                             onAccepted: root.probeServer()
-                            background: Rectangle {
-                                radius: Theme.radiusField
-                                color: Theme.field
-                                border.width: serverInput.activeFocus ? 2 : 1
-                                border.color: serverInput.activeFocus ? Theme.primary : "#00000000"
-                            }
                         }
 
                         Button {
@@ -213,27 +202,15 @@ FocusScope {
                         color: Theme.text2
                     }
 
-                    TextField {
+                    AppTextField {
                         id: usernameInput
                         objectName: "usernameInput"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredWidth: 0
-                        Layout.preferredHeight: Theme.controlHeight
                         placeholderText: qsTr("请输入管理员或只读账号")
-                        font.family: Theme.fontSans
-                        font.pixelSize: Theme.fontBody
-                        color: Theme.text
-                        selectByMouse: true
-                        activeFocusOnTab: true
                         KeyNavigation.tab: passwordInput
                         onAccepted: passwordInput.forceActiveFocus()
-                        background: Rectangle {
-                            radius: Theme.radiusField
-                            color: Theme.field
-                            border.width: usernameInput.activeFocus ? 2 : 1
-                            border.color: usernameInput.activeFocus ? Theme.primary : "#00000000"
-                        }
                     }
                 }
 
@@ -255,26 +232,15 @@ FocusScope {
                         Layout.minimumWidth: 0
                         Layout.preferredHeight: Theme.controlHeight
 
-                        TextField {
+                        AppTextField {
                             id: passwordInput
                             objectName: "passwordInput"
                             anchors.fill: parent
-                            rightPadding: 44
+                            customRightPadding: 44
                             echoMode: root.showPassword ? TextInput.Normal : TextInput.Password
                             placeholderText: qsTr("请输入密码")
-                            font.family: Theme.fontSans
-                            font.pixelSize: Theme.fontBody
-                            color: Theme.text
-                            selectByMouse: true
-                            activeFocusOnTab: true
                             KeyNavigation.tab: togglePasswordButton
                             onAccepted: root.submitLogin()
-                            background: Rectangle {
-                                radius: Theme.radiusField
-                                color: Theme.field
-                                border.width: passwordInput.activeFocus ? 2 : 1
-                                border.color: passwordInput.activeFocus ? Theme.primary : "#00000000"
-                            }
                         }
 
                         Button {
@@ -320,6 +286,16 @@ FocusScope {
                     text: qsTr("使用 Windows 凭据库保持登录会话")
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontSm
+                    palette.windowText: Theme.text2
+                    palette.text: Theme.text2
+                    contentItem: Text {
+                        text: rememberCheck.text
+                        font: rememberCheck.font
+                        color: Theme.text2
+                        verticalAlignment: Text.AlignVCenter
+                        leftPadding: rememberCheck.indicator.width + rememberCheck.spacing
+                        elide: Text.ElideRight
+                    }
                 }
 
                 // Inline error message with automatic horizontal marquee scrolling on overflow
@@ -432,7 +408,7 @@ FocusScope {
                 font.family: Theme.fontSans
                 font.pixelSize: Theme.fontXs
                 color: Theme.text3
-                text: qsTr("连接真实 FlightLink ECS 1.0 · 不保存明文密码")
+                text: qsTr("连接真实 FlightLink ECS · 不保存明文密码")
             }
         }
     }

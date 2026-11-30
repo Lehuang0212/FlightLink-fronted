@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QGuiApplication, QIcon, QWindow
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 
 from flightlink_desktop.api.auth import AuthCoordinator
@@ -120,6 +120,28 @@ class DesktopRuntime:
         self.api_client.close()
 
 
+def apply_light_app_palette(app: QGuiApplication) -> None:
+    """Force consistent light QPalette & ColorScheme so Dark Mode / High Contrast never paints light text on light surfaces."""
+    try:
+        app.styleHints().setColorScheme(Qt.ColorScheme.Light)
+    except Exception:
+        pass
+    pal = QPalette()
+    pal.setColor(QPalette.ColorRole.Window, QColor("#F8FAFD"))
+    pal.setColor(QPalette.ColorRole.WindowText, QColor("#1F1F1F"))
+    pal.setColor(QPalette.ColorRole.Base, QColor("#FFFFFF"))
+    pal.setColor(QPalette.ColorRole.AlternateBase, QColor("#F0F4F9"))
+    pal.setColor(QPalette.ColorRole.Text, QColor("#1F1F1F"))
+    pal.setColor(QPalette.ColorRole.PlaceholderText, QColor("#747775"))
+    pal.setColor(QPalette.ColorRole.Button, QColor("#FFFFFF"))
+    pal.setColor(QPalette.ColorRole.ButtonText, QColor("#1F1F1F"))
+    pal.setColor(QPalette.ColorRole.Highlight, QColor("#D3E3FD"))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#041E49"))
+    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor("#FFFFFF"))
+    pal.setColor(QPalette.ColorRole.ToolTipText, QColor("#1F1F1F"))
+    app.setPalette(pal)
+
+
 def detect_system_reduced_motion() -> bool:
     """Query OS reduced-motion accessibility setting (Windows SPI_GETCLIENTAREAANIMATION)."""
     override = os.environ.get("FLIGHTLINK_REDUCED_MOTION", "").strip().lower()
@@ -179,10 +201,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args, qt_args = parser.parse_known_args(argv)
 
-    os.environ.setdefault("QT_QUICK_CONTROLS_STYLE", "Basic")
+    os.environ["QT_QUICK_CONTROLS_STYLE"] = "Basic"
     app = QGuiApplication([sys.argv[0], *qt_args])
     app.setApplicationName("FlightLink Desktop")
+    app.setApplicationVersion("1.1.0")
     app.setOrganizationName("FlightLink")
+    apply_light_app_palette(app)
     app.setQuitOnLastWindowClosed(False)
     icon_path = resolve_app_icon_path()
     if icon_path is not None:

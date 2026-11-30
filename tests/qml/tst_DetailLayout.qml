@@ -78,6 +78,10 @@ Item {
             { key: "packets", label: "丢包 / 收包", value: "0 / 441", sub: "丢包率 0.0%", tone: "default", empty: false }
         ]
         property string detailTelemetryNote: "观测于 12:00:00"
+        property string detailError: ""
+        property string detailRouterLogsError: ""
+        property string detailMavproxyLogsError: ""
+        property string liveLogsError: ""
         property var detailGcsCommands: []
         property string detailLogTab: "router"
         property var detailRouterLogsModel: null

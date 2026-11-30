@@ -124,13 +124,17 @@ class WorkspaceViewModel(QObject):
         self._detail_services: list[dict[str, Any]] = []
         self._detail_telemetry: list[dict[str, Any]] = build_telemetry_cards(None, None)
         self._detail_telemetry_note: str = "暂无遥测"
+        self._detail_error: str = ""
         self._detail_commands: list[dict[str, Any]] = []
         self._detail_log_tab: str = "router"
         self._detail_router_logs = LiveLogListModel(self)
         self._detail_mavproxy_logs = LiveLogListModel(self)
+        self._detail_router_logs_error: str = ""
+        self._detail_mavproxy_logs_error: str = ""
 
         # Combined Live Logs state
         self._live_logs_model = LiveLogListModel(self)
+        self._live_logs_error: str = ""
         self._logs_group_filter: str = ""
         self._logs_source_filter: str = "all"
         self._logs_level_filter: str = "all"
@@ -227,6 +231,11 @@ class WorkspaceViewModel(QObject):
         self._detail_etag = ""
         self._detail_services = []
         self._detail_telemetry = build_telemetry_cards(None, None)
+        self._detail_telemetry_note = "暂无遥测"
+        self._detail_error = ""
+        self._detail_router_logs_error = ""
+        self._detail_mavproxy_logs_error = ""
+        self._live_logs_error = ""
         self._detail_commands = []
         self._global_search_query = ""
         self._global_search_results = []
@@ -393,6 +402,22 @@ class WorkspaceViewModel(QObject):
     def detailTelemetryNote(self) -> str:
         return self._detail_telemetry_note
 
+    @Property(str, notify=detailChanged)
+    def detailError(self) -> str:
+        return self._detail_error
+
+    @Property(str, notify=detailChanged)
+    def detailRouterLogsError(self) -> str:
+        return self._detail_router_logs_error
+
+    @Property(str, notify=detailChanged)
+    def detailMavproxyLogsError(self) -> str:
+        return self._detail_mavproxy_logs_error
+
+    @Property(str, notify=logsFilterChanged)
+    def liveLogsError(self) -> str:
+        return self._live_logs_error
+
     @Property("QVariantList", notify=detailChanged)
     def detailGcsCommands(self) -> list[dict[str, Any]]:
         return self._detail_commands
@@ -517,6 +542,9 @@ class WorkspaceViewModel(QObject):
             self._detail_seq += 1
             self._detail_etag = ""
             self._detail_raw = {}
+            self._detail_error = ""
+            self._detail_router_logs_error = ""
+            self._detail_mavproxy_logs_error = ""
             self._detail_router_logs.reset_for_new_query()
             self._detail_mavproxy_logs.reset_for_new_query()
         self._route = "detail"
@@ -844,6 +872,10 @@ class WorkspaceViewModel(QObject):
             if epoch != self._active_epoch or seq != self._detail_seq or gid != self._active_group_id:
                 return
             if err is not None or result is None:
+                msg = self._format_poll_error(err)
+                if msg and msg != self._detail_error:
+                    self._detail_error = msg
+                    self.detailChanged.emit()
                 return
             status, payload, etag = result
             if status == "deleted_archived":
@@ -855,6 +887,7 @@ class WorkspaceViewModel(QObject):
                 self.navigate("groups")
                 return
             if isinstance(payload, dict):
+                self._detail_error = ""
                 self._apply_group_detail(payload, etag)
                 self._mark_synced()
 
@@ -935,7 +968,21 @@ class WorkspaceViewModel(QObject):
                 model.cursor = ""
                 return
             if err is not None or not isinstance(data, dict):
+                msg = self._format_poll_error(err)
+                if msg:
+                    if source == "router" and self._detail_router_logs_error != msg:
+                        self._detail_router_logs_error = msg
+                        self.detailChanged.emit()
+                    elif source == "mavproxy" and self._detail_mavproxy_logs_error != msg:
+                        self._detail_mavproxy_logs_error = msg
+                        self.detailChanged.emit()
                 return
+            if source == "router" and self._detail_router_logs_error:
+                self._detail_router_logs_error = ""
+                self.detailChanged.emit()
+            elif source == "mavproxy" and self._detail_mavproxy_logs_error:
+                self._detail_mavproxy_logs_error = ""
+                self.detailChanged.emit()
             if data.get("next_cursor") is not None:
                 model.cursor = str(data["next_cursor"])
             model.append_entries(list(data.get("items") or []), self._group_name_map)
@@ -975,13 +1022,29 @@ class WorkspaceViewModel(QObject):
                 self.showToast("实时日志游标已过期，已重置为最新窗口", "warn")
                 return
             if err is not None or not isinstance(data, dict):
+                msg = self._format_poll_error(err)
+                if msg and self._live_logs_error != msg:
+                    self._live_logs_error = msg
+                    self.logsFilterChanged.emit()
                 return
+            if self._live_logs_error:
+                self._live_logs_error = ""
+                self.logsFilterChanged.emit()
             if data.get("next_cursor") is not None:
                 self._live_logs_model.cursor = str(data["next_cursor"])
             self._live_logs_model.append_entries(list(data.get("items") or []), self._group_name_map)
             self._mark_synced()
 
         self._runner.submit(_work, _done)
+
+    @staticmethod
+    def _format_poll_error(err: Exception | None) -> str:
+        if err is None or isinstance(err, SessionInvalidatedError):
+            return ""
+        if isinstance(err, ApiError):
+            req = f"（{err.request_id}）" if err.request_id else ""
+            return f"HTTP {err.status_code} {err.code}: {err.message}{req}"
+        return str(err)
 
     # ---- History metadata + lazy /entries pagination ----
 

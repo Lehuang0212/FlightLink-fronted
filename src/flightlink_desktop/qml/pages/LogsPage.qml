@@ -103,7 +103,7 @@ Item {
                 )
             }
 
-            TextField {
+            AppTextField {
                 id: logsSearchField
                 objectName: "liveLogsSearchInput"
                 Layout.fillWidth: true
@@ -111,9 +111,7 @@ Item {
                 Layout.preferredWidth: 0
                 Layout.preferredHeight: 32
                 placeholderText: qsTr("按关键词筛选日志内容…")
-                font.family: Theme.fontSans
                 font.pixelSize: Theme.fontSm
-                color: Theme.text
                 text: root.workspaceVm ? root.workspaceVm.logsQueryFilter : ""
                 onTextEdited: if (root.workspaceVm) root.workspaceVm.setLiveLogsFilter(
                     root.workspaceVm.logsGroupFilter,
@@ -121,12 +119,6 @@ Item {
                     root.workspaceVm.logsLevelFilter,
                     text
                 )
-                background: Rectangle {
-                    radius: Theme.radiusField
-                    color: Theme.field
-                    border.width: logsSearchField.activeFocus ? 2 : 0
-                    border.color: Theme.primary
-                }
             }
         }
 
@@ -137,6 +129,7 @@ Item {
             Layout.fillHeight: true
             title: qsTr("合并实时日志")
             subtitle: qsTr("500 行增量环形缓冲")
+            errorMessage: root.workspaceVm ? (root.workspaceVm.liveLogsError || "") : ""
             showGroupBadge: true
             logModel: root.workspaceVm ? root.workspaceVm.liveLogsModel : null
         }

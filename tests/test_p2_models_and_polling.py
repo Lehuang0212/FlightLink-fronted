@@ -253,3 +253,128 @@ def test_deleted_group_404_redirects_to_archive_only_when_archive_200_and_lazy_e
         vm.stop_polling()
         runner.shutdown()
         client.close()
+
+
+def test_detail_telemetry_ab_stages_and_poll_error_distinction(tmp_path: Path) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QCoreApplication.instance() or QCoreApplication([])
+
+    stage = {"mode": "A"}
+
+    def _detail_payload(volt: float, sats: int, rel_alt: float, ts: str) -> dict[str, Any]:
+        return {
+            "group_id": "grp_sim", "name": "模拟组", "dtu_protocol": "udp", "dtu_port": 31080,
+            "gcs_protocol": "tcp", "gcs_port": 31081, "config_version": 1,
+            "desired_state": "running", "lifecycle_state": "running", "operation_generation": 1,
+            "sysid": 42, "fc_state": "online", "gcs_state": "disconnected",
+            "router": {"state": "running", "pid": 1234, "uptime_seconds": 30, "observed_at": ts, "stale": False},
+            "mavproxy": {"state": "connected", "pid": 1235, "uptime_seconds": 30, "observed_at": ts, "stale": False},
+            "security_group": {"state": "synced", "owned_rule_count": 2, "observed_at": ts, "stale": False},
+            "observed_at": ts, "stale": False,
+            "telemetry": {
+                "flight_mode": "STABILIZE", "armed": False,
+                "battery_remaining_pct": 85, "battery_voltage_v": volt,
+                "gps_satellites": sats, "gps_fix_type": "3D Fix", "gps_hdop": 1.1,
+                "altitude_msl_m": 100.0 + rel_alt, "relative_altitude_m": rel_alt,
+                "ground_speed_mps": 0.0, "rx_rate_kbps": None, "tx_rate_kbps": None,
+                "packets_lost": 0, "packets_received": 50, "packet_loss_pct": 0.0,
+                "observed_at": ts, "stale": False,
+            },
+            "recent_gcs_commands": [],
+        }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        if p == "/api/v1/health":
+            return httpx.Response(200, json={"status": "ok", "version": "1.0.0", "ecs_instance_id": "ecs-1", "observed_at": "2026-11-30T08:00:00Z", "db_ok": True})
+        if p == "/api/v1/auth/login":
+            return httpx.Response(200, json={
+                "access_token": "tok_a", "refresh_token": "ref_a",
+                "expires_at": "2099-01-01T00:00:00Z", "refresh_expires_at": "2099-01-08T00:00:00Z",
+                "user": {"user_id": "u1", "username": "ops", "display_name": "Ops", "role": "admin", "created_at": "2026-01-01T00:00:00Z"},
+            })
+        if p == "/api/v1/groups/grp_sim":
+            if stage["mode"] == "ERR":
+                return httpx.Response(503, json={"error": {"code": "BACKEND_UNAVAILABLE", "message": "Service temporarily unavailable", "request_id": "req_err_det"}})
+            if stage["mode"] == "A":
+                return httpx.Response(200, headers={"ETag": '"v1"'}, json=_detail_payload(12.3, 9, 0.0, "2026-11-30T08:01:00Z"))
+            return httpx.Response(200, headers={"ETag": '"v1"'}, json=_detail_payload(11.8, 12, 15.0, "2026-11-30T08:01:30Z"))
+        if p == "/api/v1/logs":
+            src = request.url.params.get("source", "all")
+            if stage["mode"] == "ERR":
+                return httpx.Response(503, json={"error": {"code": "LOG_STORE_ERROR", "message": "Log query failed", "request_id": f"req_err_{src}"}})
+            cur = request.url.params.get("cursor", "")
+            if cur:
+                return httpx.Response(200, json={"items": [], "next_cursor": cur, "has_more": False, "observed_at": "2026-11-30T08:01:30Z"})
+            return httpx.Response(200, json={
+                "items": [{"event_id": f"ev_{src}_1", "group_id": "grp_sim", "source": src, "level": "INFO", "ts": "2026-11-30T08:01:00Z", "text": f"{src} started"}],
+                "next_cursor": f"cur_{src}_1", "has_more": False, "observed_at": "2026-11-30T08:01:00Z",
+            })
+        return httpx.Response(404)
+
+    store = CredentialStore(config_path=tmp_path / "cfg.json", secret_backend=_MemSecrets())
+    auth = AuthCoordinator(credential_store=store)
+    client = FlightLinkApiClient(auth, transport=httpx.MockTransport(handler))
+    runner = BackgroundTaskRunner()
+    vm = WorkspaceViewModel(client, auth, runner, overview_interval_ms=60000, detail_interval_ms=60000)
+
+    def pump(predicate, timeout_s: float = 3.0) -> None:
+        import time
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            app.processEvents()
+            if predicate():
+                return
+            time.sleep(0.01)
+        raise AssertionError("Timed out waiting for condition")
+
+    try:
+        client.login("http://127.0.0.1:8000", "ops", "Pass123!")
+        vm.onSessionStarted(auth.current_epoch(), "ecs-1", "http://127.0.0.1:8000")
+        vm.openGroupDetail("grp_sim")
+
+        # Stage A: 12.3 V, 9 sats, relative alt 0.0 m (NOT "—"), armed=False -> "未解锁", unobserved rx -> "—"
+        pump(lambda: vm.detailName == "模拟组" and vm.detailRouterLogsModel.rowCount() == 1 and vm.detailMavproxyLogsModel.rowCount() == 1)
+        cards_a = {c["key"]: c for c in vm.detailTelemetryCards}
+        assert cards_a["flight_mode"]["sub"] == "SYSID 42"
+        assert cards_a["armed"]["value"] == "未解锁"
+        assert cards_a["battery_voltage_v"]["value"] == "12.3 V"
+        assert cards_a["gps_satellites"]["value"] == "9"
+        assert cards_a["relative_altitude_m"]["value"] == "0.0 m"
+        assert cards_a["rx_rate_kbps"]["value"] == "—"
+        assert vm.detailError == ""
+        assert vm.detailRouterLogsError == ""
+        assert vm.detailMavproxyLogsError == ""
+
+        # Stage B: 11.8 V, 12 sats, relative alt 15.0 m; empty log poll does NOT clear existing logs or duplicate
+        stage["mode"] = "B"
+        vm._poll_detail_tick()
+        pump(
+            lambda: {c["key"]: c["value"] for c in vm.detailTelemetryCards}["battery_voltage_v"] == "11.8 V"
+            and not vm._in_flight["detail"]
+            and not vm._in_flight["detail_router_logs"]
+            and not vm._in_flight["detail_mavproxy_logs"]
+        )
+        cards_b = {c["key"]: c for c in vm.detailTelemetryCards}
+        assert cards_b["gps_satellites"]["value"] == "12"
+        assert cards_b["relative_altitude_m"]["value"] == "15.0 m"
+        assert vm.detailRouterLogsModel.rowCount() == 1
+        assert vm.detailMavproxyLogsModel.rowCount() == 1
+
+        # Poll failure: explicitly sets error states (distinct from "empty"), preserves existing log rows
+        stage["mode"] = "ERR"
+        vm._poll_detail_tick()
+        pump(lambda: bool(vm.detailError) and bool(vm.detailRouterLogsError) and bool(vm.detailMavproxyLogsError))
+        assert "503" in vm.detailError and "req_err_det" in vm.detailError
+        assert "503" in vm.detailRouterLogsError
+        assert "503" in vm.detailMavproxyLogsError
+        assert vm.detailRouterLogsModel.rowCount() == 1
+
+        # Recovery clears error banners cleanly
+        stage["mode"] = "B"
+        vm._poll_detail_tick()
+        pump(lambda: vm.detailError == "" and vm.detailRouterLogsError == "" and vm.detailMavproxyLogsError == "")
+    finally:
+        vm.stop_polling()
+        runner.shutdown()
+        client.close()

@@ -645,7 +645,7 @@ Item {
                 }
 
                 Text {
-                    text: qsTr("v1.0.0")
+                    text: qsTr("v1.1.0")
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.fontXs
                     color: Theme.text3
