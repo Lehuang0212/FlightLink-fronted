@@ -10,6 +10,8 @@ Item {
 
     required property var workspaceVm
     property bool compact: false
+    property string pendingDeleteGroupId: ""
+    property string pendingDeleteGroupName: ""
 
     readonly property int marginSize: compact ? Theme.contentMarginCompact : Theme.contentMarginWide
     readonly property int gapSize: compact ? Theme.columnGapCompact : Theme.columnGapWide
@@ -36,7 +38,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 elide: Text.ElideRight
-                text: qsTr("按端口组与飞控会话切片归档 · 切片封存后自动保存到本机，云端保留 7 天，云端到期或删组均不删除本地副本")
+                text: qsTr("按端口组与 Router 运行周期归档 · 停止 Router 封存切片后自动保存到本机，ECS 云端保留 14 天，本机删除不影响 ECS 留存")
                 font.family: Theme.fontSans
                 font.pixelSize: Theme.fontSm
                 color: Theme.text3
@@ -113,7 +115,7 @@ Item {
                         Text { Layout.preferredWidth: 96; text: qsTr("已封存切片"); font.family: Theme.fontSans; font.pixelSize: Theme.fontSm; font.weight: Font.Medium; color: Theme.text2 }
                         Text { Layout.preferredWidth: 84; text: qsTr("最近状态"); font.family: Theme.fontSans; font.pixelSize: Theme.fontSm; font.weight: Font.Medium; color: Theme.text2 }
                         Text { Layout.preferredWidth: 220; text: qsTr("最近切片时间"); font.family: Theme.fontSans; font.pixelSize: Theme.fontSm; font.weight: Font.Medium; color: Theme.text2 }
-                        Text { Layout.preferredWidth: 88; horizontalAlignment: Text.AlignRight; text: qsTr("查看"); font.family: Theme.fontSans; font.pixelSize: Theme.fontSm; font.weight: Font.Medium; color: Theme.text2 }
+                        Text { Layout.preferredWidth: 152; horizontalAlignment: Text.AlignRight; text: qsTr("操作"); font.family: Theme.fontSans; font.pixelSize: Theme.fontSm; font.weight: Font.Medium; color: Theme.text2 }
                     }
                 }
 
@@ -205,13 +207,30 @@ Item {
                                 color: Theme.text2
                             }
 
-                            AppButton {
-                                objectName: "openHistoryGroupBtn_" + aRow.groupId
-                                Layout.preferredWidth: 88
-                                compact: true
-                                variant: "subtle"
-                                text: qsTr("查看历史")
-                                onClicked: if (root.workspaceVm) root.workspaceVm.openHistoryGroup(aRow.groupId, "")
+                            RowLayout {
+                                Layout.preferredWidth: 152
+                                spacing: 6
+
+                                AppButton {
+                                    objectName: "openHistoryGroupBtn_" + aRow.groupId
+                                    Layout.fillWidth: true
+                                    compact: true
+                                    variant: "subtle"
+                                    text: qsTr("查看历史")
+                                    onClicked: if (root.workspaceVm) root.workspaceVm.openHistoryGroup(aRow.groupId, "")
+                                }
+
+                                AppButton {
+                                    objectName: "deleteLocalHistoryGroupBtn_" + aRow.groupId
+                                    Layout.preferredWidth: 56
+                                    compact: true
+                                    variant: "danger"
+                                    text: qsTr("删除")
+                                    onClicked: {
+                                        root.pendingDeleteGroupId = aRow.groupId
+                                        root.pendingDeleteGroupName = aRow.nameSnapshot
+                                    }
+                                }
                             }
                         }
 
@@ -233,6 +252,110 @@ Item {
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontBody
                     color: Theme.text3
+                }
+            }
+        }
+    }
+
+    // Local-only delete confirmation dialog (ECS cloud logs are NEVER deleted)
+    FocusScope {
+        id: deleteLocalGroupOverlay
+        objectName: "confirmDeleteLocalGroupDialog"
+        anchors.fill: parent
+        visible: root.pendingDeleteGroupId.length > 0
+        focus: visible
+        z: 20
+
+        Shortcut {
+            sequences: [StandardKey.Cancel]
+            context: Qt.WindowShortcut
+            enabled: deleteLocalGroupOverlay.visible
+            onActivated: {
+                root.pendingDeleteGroupId = ""
+                root.pendingDeleteGroupName = ""
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.scrim
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {
+                    root.pendingDeleteGroupId = ""
+                    root.pendingDeleteGroupName = ""
+                }
+            }
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(430, parent.width - 32)
+            height: delGrpCol.implicitHeight + 48
+            radius: Theme.radiusDialog
+            color: Theme.surface
+            border.width: 1
+            border.color: Theme.divider
+
+            MouseArea { anchors.fill: parent }
+
+            ColumnLayout {
+                id: delGrpCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 24
+                spacing: 12
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    text: qsTr("确认从本机删除 “%1” 的历史日志？").arg(root.pendingDeleteGroupName)
+                    font.family: Theme.fontSans
+                    font.pixelSize: Theme.fontLg
+                    font.weight: Font.Medium
+                    color: Theme.text
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    text: qsTr("此操作仅删除本机显示记录与本机文档目录中的日志副本，并停止本机再次自动拉取该组历史。ECS 云端日志仍会保留 14 天，如需查看可在 ECS 服务器上查找。")
+                    font.family: Theme.fontSans
+                    font.pixelSize: Theme.fontSm
+                    color: Theme.text2
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Item { Layout.fillWidth: true }
+
+                    AppButton {
+                        objectName: "cancelDeleteLocalGroupBtn"
+                        variant: "secondary"
+                        pill: true
+                        text: qsTr("取消")
+                        onClicked: {
+                            root.pendingDeleteGroupId = ""
+                            root.pendingDeleteGroupName = ""
+                        }
+                    }
+
+                    AppButton {
+                        objectName: "confirmDeleteLocalGroupBtn"
+                        variant: "dangerFilled"
+                        text: qsTr("确认删除本机记录")
+                        onClicked: {
+                            var gid = root.pendingDeleteGroupId
+                            root.pendingDeleteGroupId = ""
+                            root.pendingDeleteGroupName = ""
+                            if (root.workspaceVm && gid.length > 0)
+                                root.workspaceVm.requestDeleteLocalArchiveGroup(gid)
+                        }
+                    }
                 }
             }
         }

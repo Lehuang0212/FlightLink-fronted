@@ -120,3 +120,31 @@ def safe_archive_file_path(
     if not candidate.is_relative_to(root_resolved):
         raise ValueError(f"Resolved archive path escaped logs root: {candidate}")
     return candidate
+
+
+def safe_archive_group_dir(logs_root: Path, ecs_instance_id: str, group_id: str) -> Path:
+    """Build `<logs_root>/<ecs_instance_id>/<group_id>` with strict containment inside `logs_root`."""
+    root_resolved = logs_root.resolve()
+    seg_ecs = sanitize_opaque_segment(ecs_instance_id, field_name="ecs_instance_id")
+    seg_grp = sanitize_opaque_segment(group_id, field_name="group_id")
+    candidate = (root_resolved / seg_ecs / seg_grp).resolve()
+    if not candidate.is_relative_to(root_resolved) or candidate == root_resolved:
+        raise ValueError(f"Resolved archive group directory escaped logs root: {candidate}")
+    return candidate
+
+
+def safe_archive_session_dir(
+    logs_root: Path,
+    ecs_instance_id: str,
+    group_id: str,
+    session_id: str,
+) -> Path:
+    """Build `<logs_root>/<ecs_instance_id>/<group_id>/<session_id>` with strict containment inside `logs_root`."""
+    root_resolved = logs_root.resolve()
+    seg_ecs = sanitize_opaque_segment(ecs_instance_id, field_name="ecs_instance_id")
+    seg_grp = sanitize_opaque_segment(group_id, field_name="group_id")
+    seg_sess = sanitize_opaque_segment(session_id, field_name="session_id")
+    candidate = (root_resolved / seg_ecs / seg_grp / seg_sess).resolve()
+    if not candidate.is_relative_to(root_resolved) or candidate == root_resolved:
+        raise ValueError(f"Resolved archive session directory escaped logs root: {candidate}")
+    return candidate

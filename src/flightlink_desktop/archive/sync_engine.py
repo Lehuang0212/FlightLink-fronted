@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import os
+import shutil
 import sqlite3
 import threading
 from dataclasses import dataclass
@@ -21,6 +22,8 @@ from flightlink_desktop.archive.paths import (
     resolve_default_logs_root,
     resolve_default_state_db_path,
     safe_archive_file_path,
+    safe_archive_group_dir,
+    safe_archive_session_dir,
 )
 
 CHUNK_SIZE = 65536
@@ -76,6 +79,21 @@ CREATE TABLE IF NOT EXISTS local_files (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (ecs_instance_id, session_id, source),
     FOREIGN KEY (ecs_instance_id, session_id) REFERENCES local_sessions(ecs_instance_id, session_id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS local_deleted_groups (
+    ecs_instance_id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    deleted_at TEXT NOT NULL,
+    PRIMARY KEY (ecs_instance_id, group_id)
+);
+
+CREATE TABLE IF NOT EXISTS local_deleted_sessions (
+    ecs_instance_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    deleted_at TEXT NOT NULL,
+    PRIMARY KEY (ecs_instance_id, session_id)
 );
 """
 
@@ -198,9 +216,13 @@ class ArchiveSyncEngine:
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
+            persisted_count = 0
             for item in items:
                 session_id = str(item["session_id"])
                 group_id = str(item["group_id"])
+                if self._is_locally_deleted_conn(conn, ecs_instance_id, group_id=group_id, session_id=session_id):
+                    continue
+                persisted_count += 1
                 existing_sess = conn.execute(
                     "SELECT local_status FROM local_sessions WHERE ecs_instance_id = ? AND session_id = ?",
                     (ecs_instance_id, session_id),
@@ -320,7 +342,7 @@ class ArchiveSyncEngine:
                 ),
             )
             conn.execute("COMMIT")
-            return len(items)
+            return persisted_count
         except Exception:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -354,7 +376,7 @@ class ArchiveSyncEngine:
             except ApiError as exc:
                 if exc.status_code == 410 and exc.code == "CURSOR_EXPIRED":
                     retention_gap = True
-                    retention_note = "客户端离线超过云端 7 天保留期，可能缺失早期未同步切片，已从空游标重新对账。"
+                    retention_note = "客户端离线超过云端 14 天保留期，可能缺失早期未同步切片，已从空游标重新对账。"
                     cursor_resets += 1
                     if cursor_resets > self.max_cursor_resets_per_cycle:
                         # Record gap & stop cycle — prevent infinite loop!
@@ -434,7 +456,7 @@ class ArchiveSyncEngine:
             local_status = "expired_on_server"
             show_retry = 0  # NEVER loop retry expired files
             err_cat = "cloud_expired"
-            err_msg = first["error_message"] or "云端归档已超过 7 天保留期（HTTP 410 ARCHIVE_EXPIRED）"
+            err_msg = first["error_message"] or "云端归档已超过 14 天保留期（HTTP 410 ARCHIVE_EXPIRED）"
         elif has_pending:
             local_status = "pending"
             show_retry = 0
@@ -559,7 +581,7 @@ class ArchiveSyncEngine:
                             ecs_instance_id, session_id, source,
                             status="expired_on_server",
                             error_category="cloud_expired",
-                            error_message="云端归档已超过 7 天保留期（HTTP 410 ARCHIVE_EXPIRED），已停止重试。",
+                            error_message="云端归档已超过 14 天保留期（HTTP 410 ARCHIVE_EXPIRED），已停止重试。",
                         )
                         summary.files_expired += 1
                         return False, True  # Terminal — never retry expired files!
@@ -754,6 +776,8 @@ class ArchiveSyncEngine:
             if sess is None:
                 return
             group_id = str(sess["group_id"])
+            if self._is_locally_deleted_conn(conn, ecs_instance_id, group_id=group_id, session_id=session_id):
+                return
             files = conn.execute(
                 "SELECT * FROM local_files WHERE ecs_instance_id = ? AND session_id = ? ORDER BY source ASC",
                 (ecs_instance_id, session_id),
@@ -878,6 +902,117 @@ class ArchiveSyncEngine:
         )
         return summary
 
+    @staticmethod
+    def _is_locally_deleted_conn(
+        conn: sqlite3.Connection,
+        ecs_instance_id: str,
+        *,
+        group_id: str,
+        session_id: str | None = None,
+    ) -> bool:
+        g_row = conn.execute(
+            "SELECT 1 FROM local_deleted_groups WHERE ecs_instance_id = ? AND group_id = ?",
+            (ecs_instance_id, group_id),
+        ).fetchone()
+        if g_row is not None:
+            return True
+        if session_id:
+            s_row = conn.execute(
+                "SELECT 1 FROM local_deleted_sessions WHERE ecs_instance_id = ? AND session_id = ?",
+                (ecs_instance_id, session_id),
+            ).fetchone()
+            if s_row is not None:
+                return True
+        return False
+
+    def delete_local_group(self, ecs_instance_id: str, group_id: str) -> dict[str, Any]:
+        """Delete local archive records & local files for `group_id` ONLY (NEVER modifies ECS cloud logs)."""
+        now_iso = utc_now_iso()
+        conn = self._connect()
+        deleted_sessions = 0
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO local_deleted_groups(ecs_instance_id, group_id, deleted_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(ecs_instance_id, group_id) DO UPDATE SET deleted_at = excluded.deleted_at
+                """,
+                (ecs_instance_id, group_id, now_iso),
+            )
+            sess_rows = conn.execute(
+                "SELECT session_id FROM local_sessions WHERE ecs_instance_id = ? AND group_id = ?",
+                (ecs_instance_id, group_id),
+            ).fetchall()
+            for r in sess_rows:
+                conn.execute(
+                    """
+                    INSERT INTO local_deleted_sessions(ecs_instance_id, session_id, group_id, deleted_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(ecs_instance_id, session_id) DO UPDATE SET deleted_at = excluded.deleted_at
+                    """,
+                    (ecs_instance_id, str(r["session_id"]), group_id, now_iso),
+                )
+            cur = conn.execute(
+                "DELETE FROM local_sessions WHERE ecs_instance_id = ? AND group_id = ?",
+                (ecs_instance_id, group_id),
+            )
+            deleted_sessions = max(0, cur.rowcount)
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+        removed_dir = False
+        target_dir = safe_archive_group_dir(self.logs_root, ecs_instance_id, group_id)
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+            removed_dir = True
+        return {"deleted_sessions": deleted_sessions, "removed_dir": removed_dir}
+
+    def delete_local_session(self, ecs_instance_id: str, group_id: str, session_id: str) -> dict[str, Any]:
+        """Delete local archive record & local files for one `session_id` ONLY (NEVER modifies ECS cloud logs)."""
+        now_iso = utc_now_iso()
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT INTO local_deleted_sessions(ecs_instance_id, session_id, group_id, deleted_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(ecs_instance_id, session_id) DO UPDATE SET deleted_at = excluded.deleted_at
+                """,
+                (ecs_instance_id, session_id, group_id, now_iso),
+            )
+            conn.execute(
+                "DELETE FROM local_sessions WHERE ecs_instance_id = ? AND session_id = ?",
+                (ecs_instance_id, session_id),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+        finally:
+            conn.close()
+
+        removed_dir = False
+        target_dir = safe_archive_session_dir(self.logs_root, ecs_instance_id, group_id, session_id)
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+            removed_dir = True
+            # Clean empty group dir safely if no remaining session subdirs exist
+            try:
+                parent_dir = safe_archive_group_dir(self.logs_root, ecs_instance_id, group_id)
+                if parent_dir.exists() and not any(parent_dir.iterdir()):
+                    parent_dir.rmdir()
+            except OSError:
+                pass
+        return {"removed_dir": removed_dir}
+
     def get_instance_snapshot(self, ecs_instance_id: str) -> dict[str, Any]:
         """Return UI-ready local save states scoped strictly to `ecs_instance_id`."""
         conn = self._connect()
@@ -888,6 +1023,14 @@ class ArchiveSyncEngine:
             ).fetchone()
             sessions = conn.execute(
                 "SELECT * FROM local_sessions WHERE ecs_instance_id = ? ORDER BY ended_at DESC",
+                (ecs_instance_id,),
+            ).fetchall()
+            deleted_groups = conn.execute(
+                "SELECT group_id FROM local_deleted_groups WHERE ecs_instance_id = ?",
+                (ecs_instance_id,),
+            ).fetchall()
+            deleted_sessions = conn.execute(
+                "SELECT session_id FROM local_deleted_sessions WHERE ecs_instance_id = ?",
                 (ecs_instance_id,),
             ).fetchall()
             session_map: dict[str, dict[str, Any]] = {}
@@ -905,12 +1048,14 @@ class ArchiveSyncEngine:
 
             gap_note = ""
             if cursor_row and cursor_row["retention_gap_detected"]:
-                gap_note = str(cursor_row["retention_gap_note"] or "检测到云端 7 天留存窗口缺口")
+                gap_note = str(cursor_row["retention_gap_note"] or "检测到云端 14 天留存窗口缺口")
 
             first_failed = failed_sessions[0] if failed_sessions else None
             return {
                 "local_root": str(self.logs_root),
                 "session_states": session_map,
+                "deleted_group_ids": [str(r["group_id"]) for r in deleted_groups],
+                "deleted_session_ids": [str(r["session_id"]) for r in deleted_sessions],
                 "failed_count": len(failed_sessions),
                 "failed_group_id": str(first_failed["group_id"]) if first_failed else "",
                 "failed_session_id": str(first_failed["session_id"]) if first_failed else "",

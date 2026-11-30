@@ -10,6 +10,9 @@ Item {
 
     required property var workspaceVm
     property bool compact: false
+    property string pendingDeleteGroupId: ""
+    property string pendingDeleteSessionId: ""
+    property string pendingDeleteTimeRange: ""
 
     readonly property int marginSize: compact ? Theme.contentMarginCompact : Theme.contentMarginWide
     readonly property int gapSize: compact ? Theme.columnGapCompact : Theme.columnGapWide
@@ -79,6 +82,8 @@ Item {
             delegate: Rectangle {
                 id: sliceCard
                 required property string sessionId
+                required property string groupId
+                required property string sessionStatus
                 required property string statusLabel
                 required property string closeReason
                 required property string timeRange
@@ -188,6 +193,19 @@ Item {
                                 color: Theme.bad
                             }
                         }
+
+                        AppButton {
+                            objectName: "deleteLocalSliceBtn_" + sliceCard.sessionId
+                            visible: sliceCard.sessionStatus === "sealed"
+                            compact: true
+                            variant: "danger"
+                            text: qsTr("删除")
+                            onClicked: {
+                                root.pendingDeleteGroupId = sliceCard.groupId || (root.workspaceVm && root.workspaceVm.historyGroupMeta.groupId ? root.workspaceVm.historyGroupMeta.groupId : "")
+                                root.pendingDeleteSessionId = sliceCard.sessionId
+                                root.pendingDeleteTimeRange = sliceCard.timeRange
+                            }
+                        }
                     }
 
                     // Classified local save detail / source-gap explanation
@@ -284,10 +302,119 @@ Item {
         Text {
             Layout.alignment: Qt.AlignHCenter
             visible: Boolean(root.workspaceVm && root.workspaceVm.archiveSessionsModel.count === 0)
-            text: qsTr("该端口组暂无已记录的飞控会话切片。")
+            text: qsTr("该端口组暂无已记录的 Router 运行日志切片。")
             font.family: Theme.fontSans
             font.pixelSize: Theme.fontBody
             color: Theme.text3
+        }
+    }
+
+    // Local-only slice delete confirmation dialog (ECS cloud logs are NEVER deleted)
+    FocusScope {
+        id: deleteLocalSliceOverlay
+        objectName: "confirmDeleteLocalSliceDialog"
+        anchors.fill: parent
+        visible: root.pendingDeleteSessionId.length > 0
+        focus: visible
+        z: 20
+
+        Shortcut {
+            sequences: [StandardKey.Cancel]
+            context: Qt.WindowShortcut
+            enabled: deleteLocalSliceOverlay.visible
+            onActivated: {
+                root.pendingDeleteGroupId = ""
+                root.pendingDeleteSessionId = ""
+                root.pendingDeleteTimeRange = ""
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.scrim
+            MouseArea {
+                anchors.fill: parent
+                onClicked: {
+                    root.pendingDeleteGroupId = ""
+                    root.pendingDeleteSessionId = ""
+                    root.pendingDeleteTimeRange = ""
+                }
+            }
+        }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(430, parent.width - 32)
+            height: delSliceCol.implicitHeight + 48
+            radius: Theme.radiusDialog
+            color: Theme.surface
+            border.width: 1
+            border.color: Theme.divider
+
+            MouseArea { anchors.fill: parent }
+
+            ColumnLayout {
+                id: delSliceCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 24
+                spacing: 12
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    text: qsTr("确认从本机删除该历史日志切片？")
+                    font.family: Theme.fontSans
+                    font.pixelSize: Theme.fontLg
+                    font.weight: Font.Medium
+                    color: Theme.text
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    wrapMode: Text.Wrap
+                    text: qsTr("时间范围：%1\n\n此操作仅删除本机列表记录与本机文档目录中的日志副本，并停止本机再次自动拉取该切片。ECS 云端日志仍会保留 14 天，如需查看可在 ECS 服务器上查找。").arg(root.pendingDeleteTimeRange)
+                    font.family: Theme.fontSans
+                    font.pixelSize: Theme.fontSm
+                    color: Theme.text2
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Item { Layout.fillWidth: true }
+
+                    AppButton {
+                        objectName: "cancelDeleteLocalSliceBtn"
+                        variant: "secondary"
+                        pill: true
+                        text: qsTr("取消")
+                        onClicked: {
+                            root.pendingDeleteGroupId = ""
+                            root.pendingDeleteSessionId = ""
+                            root.pendingDeleteTimeRange = ""
+                        }
+                    }
+
+                    AppButton {
+                        objectName: "confirmDeleteLocalSliceBtn"
+                        variant: "dangerFilled"
+                        text: qsTr("确认删除本机记录")
+                        onClicked: {
+                            var gid = root.pendingDeleteGroupId
+                            var sid = root.pendingDeleteSessionId
+                            root.pendingDeleteGroupId = ""
+                            root.pendingDeleteSessionId = ""
+                            root.pendingDeleteTimeRange = ""
+                            if (root.workspaceVm && gid.length > 0 && sid.length > 0)
+                                root.workspaceVm.requestDeleteLocalArchiveSession(gid, sid)
+                        }
+                    }
+                }
+            }
         }
     }
 }

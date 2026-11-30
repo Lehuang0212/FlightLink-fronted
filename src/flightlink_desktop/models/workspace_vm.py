@@ -49,8 +49,10 @@ class WorkspaceViewModel(QObject):
     toastChanged = Signal()
     archiveStatusSummaryChanged = Signal()
 
-    # Signal for P4 archive engine to wire manual retry cleanly
+    # Signals for P4 archive engine to wire manual retry & local-only history deletion cleanly
     manualArchiveRetryRequested = Signal(str)  # session_id
+    localArchiveGroupDeleteRequested = Signal(str)  # group_id
+    localArchiveSessionDeleteRequested = Signal(str, str)  # group_id, session_id
 
     def __init__(
         self,
@@ -146,6 +148,10 @@ class WorkspaceViewModel(QObject):
         self._archive_sessions_model = ArchiveSessionListModel(self)
         self._history_group_meta: dict[str, Any] = {}
         self._history_seq: int = 0
+        self._raw_archive_groups: list[dict[str, Any]] = []
+        self._raw_archive_sessions: list[dict[str, Any]] = []
+        self._local_deleted_groups: set[str] = set()
+        self._local_deleted_sessions: set[str] = set()
 
         # Global search
         self._global_search_query: str = ""
@@ -227,6 +233,10 @@ class WorkspaceViewModel(QObject):
         self._live_logs_model.reset_for_new_query()
         self._archive_groups_model.clear()
         self._archive_sessions_model.clear()
+        self._raw_archive_groups = []
+        self._raw_archive_sessions = []
+        self._local_deleted_groups.clear()
+        self._local_deleted_sessions.clear()
         self._detail_raw = {}
         self._detail_etag = ""
         self._detail_services = []
@@ -678,6 +688,35 @@ class WorkspaceViewModel(QObject):
         if session_id:
             self.manualArchiveRetryRequested.emit(session_id)
 
+    @Slot(str)
+    def requestDeleteLocalArchiveGroup(self, group_id: str) -> None:
+        """Delete a history group locally ONLY (records tombstone & deletes local files; ECS is untouched)."""
+        gid = (group_id or "").strip()
+        if not gid:
+            return
+        self._local_deleted_groups.add(gid)
+        self._archive_groups_model.remove_group(gid)
+        if self._route == "historyDetail" and self._history_group_id == gid:
+            self._archive_sessions_model.clear()
+            self._history_group_meta = {}
+            self._history_group_id = ""
+            self._route = "history"
+            self.routeChanged.emit()
+        self.historyChanged.emit()
+        self.localArchiveGroupDeleteRequested.emit(gid)
+
+    @Slot(str, str)
+    def requestDeleteLocalArchiveSession(self, group_id: str, session_id: str) -> None:
+        """Delete a sealed history slice locally ONLY (records tombstone & deletes local files; ECS is untouched)."""
+        gid = (group_id or "").strip()
+        sid = (session_id or "").strip()
+        if not gid or not sid:
+            return
+        self._local_deleted_sessions.add(sid)
+        self._archive_sessions_model.remove_session(sid)
+        self.historyChanged.emit()
+        self.localArchiveSessionDeleteRequested.emit(gid, sid)
+
     # ---- Archive auto-save status integration (fed by P4 engine) ----
 
     def update_archive_summary(
@@ -691,6 +730,8 @@ class WorkspaceViewModel(QObject):
         status_text: str,
         retention_gap_note: str,
         session_states: dict[str, dict[str, Any]],
+        deleted_group_ids: list[str] | None = None,
+        deleted_session_ids: list[str] | None = None,
     ) -> None:
         self._archive_local_root = local_root
         self._archive_failed_count = failed_count
@@ -699,8 +740,33 @@ class WorkspaceViewModel(QObject):
         self._archive_failed_message = failed_message
         self._archive_status_text = status_text
         self._archive_retention_gap_note = retention_gap_note
+        if deleted_group_ids is not None:
+            self._local_deleted_groups.update(str(g) for g in deleted_group_ids if g)
+        if deleted_session_ids is not None:
+            self._local_deleted_sessions.update(str(s) for s in deleted_session_ids if s)
         self._archive_sessions_model.update_local_states(session_states)
+        if self._raw_archive_groups:
+            self._apply_filtered_archive_groups()
+        if self._raw_archive_sessions:
+            self._apply_filtered_archive_sessions()
         self.archiveStatusSummaryChanged.emit()
+
+    def _apply_filtered_archive_groups(self) -> None:
+        filtered = [
+            item
+            for item in self._raw_archive_groups
+            if str(item.get("group_id", "")) not in self._local_deleted_groups
+        ]
+        self._archive_groups_model.set_items(filtered)
+
+    def _apply_filtered_archive_sessions(self) -> None:
+        filtered = [
+            item
+            for item in self._raw_archive_sessions
+            if str(item.get("session_id", "")) not in self._local_deleted_sessions
+            and str(item.get("group_id", "")) not in self._local_deleted_groups
+        ]
+        self._archive_sessions_model.set_sessions(filtered, preserve_expanded=True)
 
     # ---- Page-scoped polling scheduler ----
 
@@ -1060,7 +1126,8 @@ class WorkspaceViewModel(QObject):
         def _done(data: dict[str, Any] | None, err: Exception | None) -> None:
             if epoch != self._active_epoch or err is not None or not isinstance(data, dict):
                 return
-            self._archive_groups_model.set_items(list(data.get("items") or []))
+            self._raw_archive_groups = list(data.get("items") or [])
+            self._apply_filtered_archive_groups()
             self.historyChanged.emit()
 
         self._runner.submit(_work, _done)
@@ -1094,8 +1161,9 @@ class WorkspaceViewModel(QObject):
                 "sealedCount": int(meta.get("sealed_session_count", 0)),
                 "activeCount": int(meta.get("active_session_count", 0)),
             }
-            self._archive_sessions_model.set_sessions(list(sessions.get("items") or []), preserve_expanded=True)
-            if highlight_slice_id:
+            self._raw_archive_sessions = list(sessions.get("items") or [])
+            self._apply_filtered_archive_sessions()
+            if highlight_slice_id and highlight_slice_id not in self._local_deleted_sessions:
                 self._archive_sessions_model.set_expanded(highlight_slice_id, True)
                 src = self._archive_sessions_model.get_active_source(highlight_slice_id)
                 if not self._archive_sessions_model.has_entries_loaded(highlight_slice_id, src):
@@ -1126,7 +1194,7 @@ class WorkspaceViewModel(QObject):
             if err is not None or not isinstance(data, dict):
                 self._archive_sessions_model.set_entries_loading(session_id, source, False)
                 if isinstance(err, ApiError) and err.status_code == 410:
-                    self.showToast("该云端归档切片已超过 7 天保留期", "warn")
+                    self.showToast("该云端归档切片已超过 14 天保留期", "warn")
                 return
             self._archive_sessions_model.append_entries_page(
                 session_id,

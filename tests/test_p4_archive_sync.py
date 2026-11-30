@@ -475,3 +475,105 @@ def test_archive_stream_and_ui_concurrent_401_single_flight_refresh(tmp_path: Pa
         assert (logs_root / "ecs-sf" / "grp_1" / "sess_sf" / "router.log").read_bytes() == b_rtr
     finally:
         client.close()
+
+
+def test_local_only_history_delete_removes_local_files_and_never_calls_ecs_delete(tmp_path: Path) -> None:
+    logs_root = tmp_path / "Logs"
+    db_path = tmp_path / "app" / "archive_sync.sqlite3"
+    b1 = b"router slice 1\n"
+    b2 = b"router slice 2\n"
+    b_other = b"other instance slice\n"
+
+    http_methods: list[tuple[str, str]] = []
+    file_downloads: dict[str, int] = {"f1": 0, "f2": 0, "f_other": 0}
+    active_ecs = {"id": "ecs-A"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        http_methods.append((request.method, request.url.path))
+        p = request.url.path
+        if p == "/api/v1/health":
+            return httpx.Response(200, json={"status": "ok", "version": "1.1.0", "ecs_instance_id": active_ecs["id"], "observed_at": "2026-11-30T08:00:00Z", "db_ok": True})
+        if p == "/api/v1/auth/login":
+            return httpx.Response(200, json={
+                "access_token": f"tok_{active_ecs['id']}", "refresh_token": f"ref_{active_ecs['id']}_1234567890", "token_type": "bearer",
+                "expires_at": "2026-12-01T00:00:00Z", "refresh_expires_at": "2026-12-14T00:00:00Z",
+                "user": {"user_id": "u1", "username": "ops", "display_name": "Ops", "role": "admin", "created_at": "2026-11-01T00:00:00Z"},
+            })
+        if p == "/api/v1/archive/changes":
+            if active_ecs["id"] == "ecs-A":
+                items = [
+                    _make_change_item(ecs_id="ecs-A", group_id="grp_1", session_id="sess_1", files=[_file_desc("router", "f1", b1)]),
+                    _make_change_item(ecs_id="ecs-A", group_id="grp_2", session_id="sess_2", files=[_file_desc("router", "f2", b2)]),
+                ]
+            else:
+                items = [
+                    _make_change_item(ecs_id="ecs-B", group_id="grp_1", session_id="sess_1", files=[_file_desc("router", "f_other", b_other)]),
+                ]
+            return httpx.Response(200, json={"ecs_instance_id": active_ecs["id"], "retention_seconds": 1209600, "items": items, "next_cursor": "c_next", "has_more": False, "observed_at": "2026-11-30T08:00:00Z"})
+        if p == "/api/v1/archive/sessions/sess_1/files/f1":
+            file_downloads["f1"] += 1
+            return httpx.Response(200, content=b1, headers={"X-Content-SHA256": _sha(b1)})
+        if p == "/api/v1/archive/sessions/sess_2/files/f2":
+            file_downloads["f2"] += 1
+            return httpx.Response(200, content=b2, headers={"X-Content-SHA256": _sha(b2)})
+        if p == "/api/v1/archive/sessions/sess_1/files/f_other":
+            file_downloads["f_other"] += 1
+            return httpx.Response(200, content=b_other, headers={"X-Content-SHA256": _sha(b_other)})
+        return httpx.Response(404)
+
+    store = CredentialStore(config_path=tmp_path / "cfg.json", secret_backend=_MemSecrets())
+    auth = AuthCoordinator(credential_store=store)
+    client = FlightLinkApiClient(auth, transport=httpx.MockTransport(handler))
+    engine = ArchiveSyncEngine(client, logs_root=logs_root, state_db_path=db_path)
+
+    try:
+        # Sync ecs-A and ecs-B
+        client.login("http://ecs-a:18080", "ops", "Pass!")
+        ep_a = auth.current_epoch()
+        engine.sync_once(ecs_instance_id="ecs-A", expected_epoch=ep_a)
+        assert (logs_root / "ecs-A" / "grp_1" / "sess_1" / "router.log").read_bytes() == b1
+        assert (logs_root / "ecs-A" / "grp_2" / "sess_2" / "router.log").read_bytes() == b2
+
+        active_ecs["id"] = "ecs-B"
+        client.login("http://ecs-b:18080", "ops", "Pass!")
+        ep_b = auth.current_epoch()
+        engine.sync_once(ecs_instance_id="ecs-B", expected_epoch=ep_b)
+        assert (logs_root / "ecs-B" / "grp_1" / "sess_1" / "router.log").read_bytes() == b_other
+
+        # Perform local-only deletions on ecs-A (session + group)
+        res_s = engine.delete_local_session("ecs-A", "grp_1", "sess_1")
+        res_g = engine.delete_local_group("ecs-A", "grp_2")
+        assert res_s["removed_dir"] is True
+        assert res_g["removed_dir"] is True
+
+        # Local files removed on ecs-A, ecs-B untouched!
+        assert not (logs_root / "ecs-A" / "grp_1" / "sess_1").exists()
+        assert not (logs_root / "ecs-A" / "grp_2").exists()
+        assert (logs_root / "ecs-B" / "grp_1" / "sess_1" / "router.log").read_bytes() == b_other
+
+        # ZERO HTTP DELETE calls ever issued to ECS!
+        assert not any(m == "DELETE" for m, _p in http_methods)
+
+        # Snapshot exposes tombstones scoped strictly to ecs-A
+        snap_a = engine.get_instance_snapshot("ecs-A")
+        assert "grp_2" in snap_a["deleted_group_ids"]
+        assert "sess_1" in snap_a["deleted_session_ids"]
+        assert "sess_1" not in snap_a["session_states"]
+        assert "sess_2" not in snap_a["session_states"]
+
+        snap_b = engine.get_instance_snapshot("ecs-B")
+        assert snap_b["deleted_group_ids"] == []
+        assert snap_b["deleted_session_ids"] == []
+        assert "sess_1" in snap_b["session_states"]
+
+        # Re-syncing ecs-A with server still advertising sess_1 & sess_2 NEVER re-downloads them!
+        active_ecs["id"] = "ecs-A"
+        client.login("http://ecs-a:18080", "ops", "Pass!")
+        ep_a2 = auth.current_epoch()
+        engine.sync_once(ecs_instance_id="ecs-A", expected_epoch=ep_a2)
+        assert file_downloads["f1"] == 1
+        assert file_downloads["f2"] == 1
+        assert not (logs_root / "ecs-A" / "grp_1" / "sess_1").exists()
+        assert not (logs_root / "ecs-A" / "grp_2").exists()
+    finally:
+        client.close()

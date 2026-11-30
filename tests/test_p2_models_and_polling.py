@@ -378,3 +378,28 @@ def test_detail_telemetry_ab_stages_and_poll_error_distinction(tmp_path: Path) -
         vm.stop_polling()
         runner.shutdown()
         client.close()
+
+
+def test_telemetry_text_flag_and_close_reason_labels() -> None:
+    from flightlink_desktop.models.formatters import build_telemetry_cards, format_close_reason
+
+    cards = {
+        c["key"]: c
+        for c in build_telemetry_cards(
+            {"flight_mode": "LOITER", "armed": False, "gps_satellites": 9, "gps_fix_type": "3D Fix", "battery_voltage_v": 12.3},
+            42,
+        )
+    }
+    assert cards["flight_mode"]["isText"] is True
+    assert cards["armed"]["isText"] is True
+    assert cards["armed"]["value"] == "未解锁"
+    assert cards["gps_fix_type"]["isText"] is True
+    assert cards["gps_satellites"]["isText"] is False
+    assert cards["gps_satellites"]["tone"] == "warn"
+    assert cards["battery_voltage_v"]["isText"] is False
+
+    assert format_close_reason("router_stopped") == "Router 已停止"
+    assert format_close_reason("admin_group_deleted") == "端口组已删除"
+    assert format_close_reason("heartbeat_timeout") == "飞控心跳超时"
+    assert format_close_reason("router_crashed") == "Router 异常退出"
+    assert format_close_reason(None) == "—"

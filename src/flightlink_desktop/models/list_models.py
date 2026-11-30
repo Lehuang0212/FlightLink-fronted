@@ -9,6 +9,7 @@ from PySide6.QtCore import Property, QAbstractListModel, QModelIndex, QObject, Q
 
 from flightlink_desktop.models.formatters import (
     DASH,
+    format_close_reason,
     format_local_time,
     lifecycle_status_meta,
     mavproxy_status_meta,
@@ -495,6 +496,15 @@ class ArchiveGroupListModel(QAbstractListModel):
         self.endResetModel()
         self.countChanged.emit()
 
+    def remove_group(self, group_id: str) -> None:
+        for idx, row in enumerate(self._items):
+            if row["group_id"] == group_id:
+                self.beginRemoveRows(QModelIndex(), idx, idx)
+                self._items.pop(idx)
+                self.endRemoveRows()
+                self.countChanged.emit()
+                return
+
     def clear(self) -> None:
         if not self._items:
             return
@@ -593,7 +603,7 @@ class ArchiveSessionListModel(QAbstractListModel):
         if st == "failed":
             return ("failed", "本机保存失败", "bad", msg or "自动保存失败，请点击重新下载日志", show_retry)
         if st == "expired_on_server":
-            return ("expired_on_server", "云端已过期", "warn", msg or "云端已超过 7 天保留期，已停止重试", False)
+            return ("expired_on_server", "云端已过期", "warn", msg or "云端已超过 14 天保留期，已停止重试", False)
         if st == "downloading":
             return ("downloading", "正在自动保存…", "warn", "", False)
         if has_missing_sources:
@@ -671,10 +681,10 @@ class ArchiveSessionListModel(QAbstractListModel):
                     "group_id": str(s.get("group_id", "")),
                     "status": status_val,
                     "status_label": status_label,
-                    "close_reason": str(s.get("close_reason") or DASH),
+                    "close_reason": format_close_reason(s.get("close_reason")),
                     "time_range": f"{start_s} 至 {end_s}",
                     "expires_at": format_local_time(s.get("expires_at"), with_date=True) if s.get("expires_at") else DASH,
-                    "sysid_text": f"SYSID {sysid}" if sysid is not None else "SYSID —",
+                    "sysid_text": f"SYSID {sysid}" if sysid is not None else "无飞控接入",
                     "has_gaps": bool(s.get("has_gaps", False)),
                     "has_missing_sources": bool(s.get("has_missing_sources", False)),
                 }
@@ -745,6 +755,21 @@ class ArchiveSessionListModel(QAbstractListModel):
         entry["loading"] = False
         entry["loaded"] = True
         self._emit_row_changed(session_id)
+
+    def remove_session(self, session_id: str) -> None:
+        for idx, row in enumerate(self._items):
+            if row["session_id"] == session_id:
+                self._expanded_ids.discard(session_id)
+                self._active_source.pop(session_id, None)
+                self._local_states.pop(session_id, None)
+                for key in list(self._entries_cache.keys()):
+                    if key[0] == session_id:
+                        self._entries_cache.pop(key, None)
+                self.beginRemoveRows(QModelIndex(), idx, idx)
+                self._items.pop(idx)
+                self.endRemoveRows()
+                self.countChanged.emit()
+                return
 
     def update_local_states(self, states_by_session: dict[str, dict[str, Any]]) -> None:
         self._local_states = dict(states_by_session)

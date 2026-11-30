@@ -10,11 +10,34 @@ Item {
     ListModel {
         id: mockSessions
         ListElement {
+            sessionId: "sess_active"
+            groupId: "grp_1"
+            sessionStatus: "active"
+            statusLabel: "进行中"
+            closeReason: "—"
+            timeRange: "2026-11-30 11:00:00 至 —"
+            expiresAt: "—"
+            sysidText: "SYSID 1"
+            expanded: false
+            localStatus: "in_progress"
+            localStatusLabel: "会话进行中"
+            localStatusTone: "idle"
+            localDetail: "切片封存后将自动保存到本机文档目录"
+            showRetryAction: false
+            activeSource: "router"
+            entriesLoading: false
+            entriesHasMore: false
+            entriesText: ""
+            entriesCount: 0
+        }
+        ListElement {
             sessionId: "sess_saved"
+            groupId: "grp_1"
+            sessionStatus: "sealed"
             statusLabel: "已封存"
-            closeReason: "fc_heartbeat_timeout"
+            closeReason: "Router 已停止"
             timeRange: "2026-11-27 10:00:00 至 2026-11-27 10:25:00"
-            expiresAt: "2026-12-04 10:25:00"
+            expiresAt: "2026-12-11 10:25:00"
             sysidText: "SYSID 1"
             expanded: false
             localStatus: "saved"
@@ -30,10 +53,12 @@ Item {
         }
         ListElement {
             sessionId: "sess_gap"
+            groupId: "grp_1"
+            sessionStatus: "sealed"
             statusLabel: "已封存"
-            closeReason: "fc_heartbeat_timeout"
+            closeReason: "Router 已停止"
             timeRange: "2026-11-27 09:00:00 至 2026-11-27 09:15:00"
-            expiresAt: "2026-12-04 09:15:00"
+            expiresAt: "2026-12-11 09:15:00"
             sysidText: "SYSID 1"
             expanded: false
             localStatus: "saved_with_source_gaps"
@@ -49,10 +74,12 @@ Item {
         }
         ListElement {
             sessionId: "sess_fail"
+            groupId: "grp_1"
+            sessionStatus: "sealed"
             statusLabel: "已封存"
-            closeReason: "fc_heartbeat_timeout"
+            closeReason: "Router 已停止"
             timeRange: "2026-11-27 08:00:00 至 2026-11-27 08:10:00"
-            expiresAt: "2026-12-04 08:10:00"
+            expiresAt: "2026-12-11 08:10:00"
             sysidText: "SYSID 1"
             expanded: false
             localStatus: "failed"
@@ -80,11 +107,14 @@ Item {
             deleted: false
         })
         property string lastRetrySessionId: ""
+        property string lastDeletedGroupId: ""
+        property string lastDeletedSessionId: ""
         function navigate(t) {}
         function toggleHistorySlice(sid) {}
         function selectHistorySliceSource(sid, src) {}
         function loadMoreSliceEntries(sid) {}
         function requestManualArchiveRetry(sid) { lastRetrySessionId = sid }
+        function requestDeleteLocalArchiveSession(gid, sid) { lastDeletedGroupId = gid; lastDeletedSessionId = sid }
     }
 
     Component {
@@ -121,6 +151,23 @@ Item {
             compare(failRetry.visible, true)
             mouseClick(failRetry)
             tryCompare(fakeWorkspace, "lastRetrySessionId", "sess_fail")
+
+            // Local-only delete button: hidden for active slice, visible for sealed slice, confirms locally
+            let activeDel = findChild(page, "deleteLocalSliceBtn_sess_active")
+            let savedDel = findChild(page, "deleteLocalSliceBtn_sess_saved")
+            verify(!!activeDel && !!savedDel)
+            compare(activeDel.visible, false)
+            compare(savedDel.visible, true)
+
+            mouseClick(savedDel)
+            let confirmDlg = findChild(page, "confirmDeleteLocalSliceDialog")
+            let confirmBtn = findChild(page, "confirmDeleteLocalSliceBtn")
+            verify(!!confirmDlg && !!confirmBtn)
+            tryCompare(confirmDlg, "visible", true)
+            mouseClick(confirmBtn)
+            tryCompare(fakeWorkspace, "lastDeletedSessionId", "sess_saved")
+            compare(fakeWorkspace.lastDeletedGroupId, "grp_1")
+            compare(confirmDlg.visible, false)
         }
     }
 }

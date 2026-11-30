@@ -62,7 +62,7 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 wrapMode: Text.Wrap
-                text: qsTr("删除后将停止该组 Router、撤回自有云安全组规则并释放端口。未到期的历史归档日志仍将保留，且不会删除本机已保存副本；若后续使用同名同端口重建，将以新的 group_id 独立展示。")
+                text: qsTr("删除后将停止该组 Router、撤回自有云安全组规则并释放端口。未到期的历史归档日志仍将在 ECS 云端保留 14 天，且不会删除本机已保存副本；若后续使用同名同端口重建，将以新的 group_id 独立展示。")
                 font.family: Theme.fontSans
                 font.pixelSize: Theme.fontSm
                 color: Theme.text2

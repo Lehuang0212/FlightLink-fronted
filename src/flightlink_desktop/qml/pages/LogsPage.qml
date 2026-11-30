@@ -38,8 +38,8 @@ Item {
                 Layout.minimumWidth: 0
                 elide: Text.ElideRight
                 text: root.workspaceVm && root.workspaceVm.archiveLocalRoot
-                    ? qsTr("本机自动保存目录：%1（切片封存后自动落盘，云端保留 7 天）").arg(root.workspaceVm.archiveLocalRoot)
-                    : qsTr("切片封存后自动保存到本机文档目录，云端保留 7 天")
+                    ? qsTr("本机自动保存目录：%1（停止 Router 封存切片后自动落盘，ECS 云端保留 14 天）").arg(root.workspaceVm.archiveLocalRoot)
+                    : qsTr("停止 Router 封存切片后自动保存到本机文档目录，ECS 云端保留 14 天")
                 font.family: Theme.fontSans
                 font.pixelSize: Theme.fontSm
                 color: Theme.text3

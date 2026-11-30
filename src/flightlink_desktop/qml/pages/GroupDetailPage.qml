@@ -327,11 +327,7 @@ Flickable {
                             Layout.minimumWidth: 0
                             Layout.preferredHeight: root.compact ? 72 : 80
                             radius: Theme.radiusCard
-                            color: tCard.modelData.tone === "bad"
-                                ? Theme.badBg
-                                : tCard.modelData.tone === "warn"
-                                    ? Theme.warnBg
-                                    : Theme.surfaceTint
+                            color: Theme.surfaceTint
 
                             ColumnLayout {
                                 anchors.fill: parent
@@ -354,8 +350,10 @@ Flickable {
                                     Layout.minimumWidth: 0
                                     elide: Text.ElideRight
                                     text: tCard.modelData.value
-                                    font.family: Theme.fontMono
-                                    font.pixelSize: root.compact ? Theme.fontLg : Theme.fontXl
+                                    font.family: tCard.modelData.isText ? Theme.fontSans : Theme.fontMono
+                                    font.pixelSize: tCard.modelData.isText
+                                        ? (root.compact ? Theme.fontMd : Theme.fontLg)
+                                        : (root.compact ? Theme.fontLg : Theme.fontXl)
                                     font.weight: Font.Medium
                                     color: tCard.modelData.empty
                                         ? Theme.text3

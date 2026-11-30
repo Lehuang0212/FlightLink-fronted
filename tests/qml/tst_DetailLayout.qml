@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import theme
 import "../../src/flightlink_desktop/qml/pages"
 import "../../src/flightlink_desktop/qml/components"
 
@@ -64,18 +65,18 @@ Item {
             { key: "security_group", title: "安全组", state: "synced", stateLabel: "已同步", tone: "ok", meta: "2 条入方向规则", observedAt: "12:00:00", stale: true }
         ]
         property var detailTelemetryCards: [
-            { key: "flight_mode", label: "飞行模式", value: "LOITER", sub: "SYSID 1", tone: "default", empty: false },
-            { key: "armed", label: "解锁状态", value: "未解锁", sub: "", tone: "default", empty: false },
-            { key: "battery_remaining_pct", label: "电量", value: "86%", sub: "", tone: "default", empty: false },
-            { key: "battery_voltage_v", label: "电池电压", value: "24.6 V", sub: "4.10 V / cell", tone: "default", empty: false },
-            { key: "gps_satellites", label: "GPS 卫星数", value: "17", sub: "", tone: "default", empty: false },
-            { key: "gps_fix_type", label: "GPS 定位类型", value: "RTK Fixed", sub: "HDOP 0.62", tone: "default", empty: false },
-            { key: "altitude_msl_m", label: "海拔", value: "512.5 m", sub: "MSL 高度", tone: "default", empty: false },
-            { key: "relative_altitude_m", label: "相对高度", value: "0.0 m", sub: "相对起飞点", tone: "default", empty: false },
-            { key: "ground_speed_mps", label: "地速", value: "0.0 m/s", sub: "0.0 km/h", tone: "default", empty: false },
-            { key: "rx_rate_kbps", label: "飞控接收速率", value: "4.74 KB/s", sub: "从 DTU 到 ECS", tone: "default", empty: false },
-            { key: "tx_rate_kbps", label: "地面站发送速率", value: "3.95 KB/s", sub: "从 ECS 到地面站", tone: "default", empty: false },
-            { key: "packets", label: "丢包 / 收包", value: "0 / 441", sub: "丢包率 0.0%", tone: "default", empty: false }
+            { key: "flight_mode", label: "飞行模式", value: "LOITER", sub: "SYSID 1", tone: "default", empty: false, isText: true },
+            { key: "armed", label: "解锁状态", value: "未解锁", sub: "", tone: "default", empty: false, isText: true },
+            { key: "battery_remaining_pct", label: "电量", value: "86%", sub: "", tone: "default", empty: false, isText: false },
+            { key: "battery_voltage_v", label: "电池电压", value: "24.6 V", sub: "4.10 V / cell", tone: "default", empty: false, isText: false },
+            { key: "gps_satellites", label: "GPS 卫星数", value: "9", sub: "", tone: "warn", empty: false, isText: false },
+            { key: "gps_fix_type", label: "GPS 定位类型", value: "RTK Fixed", sub: "HDOP 0.62", tone: "default", empty: false, isText: true },
+            { key: "altitude_msl_m", label: "海拔", value: "512.5 m", sub: "MSL 高度", tone: "default", empty: false, isText: false },
+            { key: "relative_altitude_m", label: "相对高度", value: "0.0 m", sub: "相对起飞点", tone: "default", empty: false, isText: false },
+            { key: "ground_speed_mps", label: "地速", value: "0.0 m/s", sub: "0.0 km/h", tone: "default", empty: false, isText: false },
+            { key: "rx_rate_kbps", label: "飞控接收速率", value: "4.74 KB/s", sub: "从 DTU 到 ECS", tone: "default", empty: false, isText: false },
+            { key: "tx_rate_kbps", label: "地面站发送速率", value: "3.95 KB/s", sub: "从 ECS 到地面站", tone: "default", empty: false, isText: false },
+            { key: "packets", label: "丢包 / 收包", value: "0 / 441", sub: "丢包率 0.0%", tone: "default", empty: false, isText: false }
         ]
         property string detailTelemetryNote: "观测于 12:00:00"
         property string detailError: ""
@@ -170,6 +171,26 @@ Item {
             tryCompare(fakeWorkspace, "detailLogTab", "mavproxy")
             compare(routerPane.visible, false)
             compare(mavPane.visible, true)
+
+            // Verify telemetry visual polish: GPS warn card stays neutral Theme.surfaceTint (NOT orange),
+            // only value text uses Theme.warn; Chinese text card (armed) uses Theme.fontSans.
+            let gpsCard = findChild(page, "telemetryCard_gps_satellites")
+            let gpsVal = findChild(page, "telemetryValue_gps_satellites")
+            let armedVal = findChild(page, "telemetryValue_armed")
+            let voltVal = findChild(page, "telemetryValue_battery_voltage_v")
+            verify(!!gpsCard && !!gpsVal && !!armedVal && !!voltVal)
+            compare(String(gpsCard.color), String(Theme.surfaceTint))
+            compare(String(gpsVal.color), String(Theme.warn))
+            compare(armedVal.font.family, Theme.fontSans)
+            compare(voltVal.font.family, Theme.fontMono)
+
+            // Verify LinkWireCard Option A: DTU & GCS port labels centered above left/right wire segments
+            let dtuPortLbl = findChild(page, "linkWireDtuPortLabel")
+            let gcsPortLbl = findChild(page, "linkWireGcsPortLabel")
+            verify(!!dtuPortLbl && !!gcsPortLbl)
+            compare(dtuPortLbl.horizontalAlignment, Text.AlignHCenter)
+            compare(gcsPortLbl.horizontalAlignment, Text.AlignHCenter)
+            verify(Math.abs(dtuPortLbl.width - gcsPortLbl.width) <= 2)
         }
 
         function test_detail_1440_and_1600_show_dual_pane_logs() {

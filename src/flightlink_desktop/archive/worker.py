@@ -23,6 +23,7 @@ class ArchiveSyncWorker(QObject):
 
     snapshotReady = Signal(int, dict)  # epoch, snapshot_dict
     retryFinished = Signal(int, str, bool, str)  # epoch, session_id, ok, message
+    localDeleteFinished = Signal(int, str, str, bool, str)  # epoch, kind ('group'|'session'), target_id, ok, message
 
     def __init__(
         self,
@@ -63,6 +64,8 @@ class ArchiveSyncWorker(QObject):
             self._active_ecs_id = ecs_instance_id
         self._cancel_current.clear()
         self.start()
+        # Emit existing local state (including local delete tombstones) before network sync
+        self._queue.put(("snapshot", {"epoch": epoch, "ecs_instance_id": ecs_instance_id}))
         # Trigger immediate sync upon login (never waits for History page!)
         self._queue.put(("sync", {"epoch": epoch, "ecs_instance_id": ecs_instance_id}))
 
@@ -89,6 +92,29 @@ class ArchiveSyncWorker(QObject):
             return
         self._queue.put(("retry", {"epoch": epoch, "ecs_instance_id": ecs_id, "session_id": session_id}))
 
+    @Slot(str)
+    def enqueueDeleteLocalGroup(self, group_id: str) -> None:
+        with self._state_lock:
+            epoch = self._active_epoch
+            ecs_id = self._active_ecs_id
+        if not ecs_id or not group_id:
+            return
+        self._queue.put(("delete_local_group", {"epoch": epoch, "ecs_instance_id": ecs_id, "group_id": group_id}))
+
+    @Slot(str, str)
+    def enqueueDeleteLocalSession(self, group_id: str, session_id: str) -> None:
+        with self._state_lock:
+            epoch = self._active_epoch
+            ecs_id = self._active_ecs_id
+        if not ecs_id or not group_id or not session_id:
+            return
+        self._queue.put(
+            (
+                "delete_local_session",
+                {"epoch": epoch, "ecs_instance_id": ecs_id, "group_id": group_id, "session_id": session_id},
+            )
+        )
+
     def _run_loop(self) -> None:
         while not self._stop_thread.is_set():
             try:
@@ -111,7 +137,9 @@ class ArchiveSyncWorker(QObject):
                 if req_epoch != self._active_epoch or req_ecs_id != self._active_ecs_id or not req_ecs_id:
                     continue
 
-            if cmd == "sync":
+            if cmd == "snapshot":
+                self._emit_snapshot_if_current(req_epoch, req_ecs_id)
+            elif cmd == "sync":
                 try:
                     self.engine.sync_once(
                         ecs_instance_id=req_ecs_id,
@@ -143,6 +171,35 @@ class ArchiveSyncWorker(QObject):
                 with self._state_lock:
                     if req_epoch == self._active_epoch:
                         self.retryFinished.emit(req_epoch, sid, ok, msg)
+            elif cmd == "delete_local_group":
+                gid = str(payload.get("group_id", ""))
+                ok = False
+                msg = ""
+                try:
+                    self.engine.delete_local_group(req_ecs_id, gid)
+                    ok = True
+                    msg = "已删除本机历史记录与本地副本（ECS 云端保留 14 天）"
+                except Exception as exc:
+                    msg = f"删除本机历史记录失败：{exc}"
+                self._emit_snapshot_if_current(req_epoch, req_ecs_id)
+                with self._state_lock:
+                    if req_epoch == self._active_epoch:
+                        self.localDeleteFinished.emit(req_epoch, "group", gid, ok, msg)
+            elif cmd == "delete_local_session":
+                gid = str(payload.get("group_id", ""))
+                sid = str(payload.get("session_id", ""))
+                ok = False
+                msg = ""
+                try:
+                    self.engine.delete_local_session(req_ecs_id, gid, sid)
+                    ok = True
+                    msg = "已删除本机切片记录与本地副本（ECS 云端保留 14 天）"
+                except Exception as exc:
+                    msg = f"删除本机切片记录失败：{exc}"
+                self._emit_snapshot_if_current(req_epoch, req_ecs_id)
+                with self._state_lock:
+                    if req_epoch == self._active_epoch:
+                        self.localDeleteFinished.emit(req_epoch, "session", sid, ok, msg)
 
     def _emit_snapshot_if_current(self, epoch: int, ecs_instance_id: str) -> None:
         with self._state_lock:

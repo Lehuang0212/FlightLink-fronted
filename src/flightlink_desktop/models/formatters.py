@@ -109,6 +109,25 @@ def sg_status_meta(state: str | None) -> tuple[str, str]:
     return mapping.get(state or "", (state or "未知", "idle"))
 
 
+def format_close_reason(reason: str | None) -> str:
+    """Translate archive session close_reason codes into readable Chinese labels."""
+    raw = (reason or "").strip()
+    if not raw:
+        return DASH
+    mapping = {
+        "router_stopped": "Router 已停止",
+        "admin_group_deleted": "端口组已删除",
+        "group_deleted": "端口组已删除",
+        "heartbeat_timeout": "飞控心跳超时",
+        "router_crashed": "Router 异常退出",
+        "process_exited": "Router 异常退出",
+        "ecs_reboot": "主机重启",
+        "service_shutdown": "服务停止",
+        "retention_expired": "超过云端保留期",
+    }
+    return mapping.get(raw, raw)
+
+
 def build_telemetry_cards(telemetry: dict[str, Any] | None, sysid: int | None) -> list[dict[str, Any]]:
     """Build the exact 12 telemetry cards aligned with FLightLink1.0-preview.
 
@@ -134,7 +153,15 @@ def build_telemetry_cards(telemetry: dict[str, Any] | None, sysid: int | None) -
     pkt_recv = t.get("packets_received")
     pkt_loss_pct = t.get("packet_loss_pct")
 
-    def _card(key: str, label: str, value: str, sub: str, tone: str = "default") -> dict[str, Any]:
+    def _card(
+        key: str,
+        label: str,
+        value: str,
+        sub: str,
+        tone: str = "default",
+        *,
+        is_text: bool = False,
+    ) -> dict[str, Any]:
         return {
             "key": key,
             "label": label,
@@ -142,6 +169,7 @@ def build_telemetry_cards(telemetry: dict[str, Any] | None, sysid: int | None) -
             "sub": sub,
             "tone": tone,
             "empty": value == DASH,
+            "isText": is_text,
         }
 
     # 1. Flight mode + SYSID
@@ -224,12 +252,12 @@ def build_telemetry_cards(telemetry: dict[str, Any] | None, sysid: int | None) -
             pkt_tone = "default"
 
     return [
-        _card("flight_mode", "飞行模式", mode_val, sysid_sub),
-        _card("armed", "解锁状态", armed_val, ""),
+        _card("flight_mode", "飞行模式", mode_val, sysid_sub, is_text=True),
+        _card("armed", "解锁状态", armed_val, "", is_text=True),
         _card("battery_remaining_pct", "电量", batt_val, "", batt_tone),
         _card("battery_voltage_v", "电池电压", volt_val, volt_sub),
         _card("gps_satellites", "GPS 卫星数", sats_val, "", sats_tone),
-        _card("gps_fix_type", "GPS 定位类型", fix_val, hdop_sub),
+        _card("gps_fix_type", "GPS 定位类型", fix_val, hdop_sub, is_text=True),
         _card("altitude_msl_m", "海拔", alt_msl_val, "MSL 高度"),
         _card("relative_altitude_m", "相对高度", alt_rel_val, "相对起飞点"),
         _card("ground_speed_mps", "地速", gs_val, gs_sub),

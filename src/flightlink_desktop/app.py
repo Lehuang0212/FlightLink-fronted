@@ -76,6 +76,8 @@ class DesktopRuntime:
         self.session_vm.sessionStarted.connect(self.archive_worker.onSessionStarted)
         self.session_vm.sessionEnded.connect(self.archive_worker.onSessionEnded)
         self.workspace_vm.manualArchiveRetryRequested.connect(self.archive_worker.enqueueManualRetry)
+        self.workspace_vm.localArchiveGroupDeleteRequested.connect(self.archive_worker.enqueueDeleteLocalGroup)
+        self.workspace_vm.localArchiveSessionDeleteRequested.connect(self.archive_worker.enqueueDeleteLocalSession)
 
         self.archive_worker.snapshotReady.connect(
             self._on_archive_snapshot,
@@ -83,6 +85,10 @@ class DesktopRuntime:
         )
         self.archive_worker.retryFinished.connect(
             self._on_archive_retry_finished,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self.archive_worker.localDeleteFinished.connect(
+            self._on_archive_local_delete_finished,
             Qt.ConnectionType.QueuedConnection,
         )
 
@@ -103,9 +109,18 @@ class DesktopRuntime:
             status_text=status_text,
             retention_gap_note=str(snap.get("retention_gap_note", "")),
             session_states=dict(snap.get("session_states") or {}),
+            deleted_group_ids=list(snap.get("deleted_group_ids") or []),
+            deleted_session_ids=list(snap.get("deleted_session_ids") or []),
         )
 
     def _on_archive_retry_finished(self, epoch: int, session_id: str, ok: bool, message: str) -> None:
+        if epoch != self.auth.current_epoch():
+            return
+        self.workspace_vm.showToast(message, "info" if ok else "bad")
+
+    def _on_archive_local_delete_finished(
+        self, epoch: int, kind: str, target_id: str, ok: bool, message: str
+    ) -> None:
         if epoch != self.auth.current_epoch():
             return
         self.workspace_vm.showToast(message, "info" if ok else "bad")
