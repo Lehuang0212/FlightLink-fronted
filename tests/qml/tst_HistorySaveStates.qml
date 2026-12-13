@@ -29,6 +29,10 @@ Item {
             entriesHasMore: false
             entriesText: ""
             entriesCount: 0
+            entriesError: ""
+            lastLogAt: "—"
+            hasGaps: false
+            hasMissingSources: false
         }
         ListElement {
             sessionId: "sess_saved"
@@ -50,6 +54,10 @@ Item {
             entriesHasMore: false
             entriesText: ""
             entriesCount: 0
+            entriesError: ""
+            lastLogAt: "—"
+            hasGaps: false
+            hasMissingSources: false
         }
         ListElement {
             sessionId: "sess_gap"
@@ -71,6 +79,10 @@ Item {
             entriesHasMore: false
             entriesText: ""
             entriesCount: 0
+            entriesError: ""
+            lastLogAt: "—"
+            hasGaps: false
+            hasMissingSources: false
         }
         ListElement {
             sessionId: "sess_fail"
@@ -92,6 +104,10 @@ Item {
             entriesHasMore: false
             entriesText: ""
             entriesCount: 0
+            entriesError: ""
+            lastLogAt: "—"
+            hasGaps: false
+            hasMissingSources: false
         }
     }
 

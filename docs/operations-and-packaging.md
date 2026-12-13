@@ -1,4 +1,4 @@
-# FlightLink ECS 1.0 部署、离线打包、升级、回滚与数据库恢复手册
+# FlightLink ECS 1.2.0 部署、离线打包、升级、回滚与数据库恢复手册
 
 ## 1. 目标环境与离线包适用范围
 
@@ -17,7 +17,7 @@ python3 -m venv /opt/flightlink/venv
 # 仅在单次 pip 命令传入镜像，不写入 /etc/pip.conf 或修改 /etc/apt/sources.list
 /opt/flightlink/venv/bin/pip install \
   --index-url https://mirrors.aliyun.com/pypi/simple \
-  --require-hashes -r requirements.lock.txt   # 或指定锁定版本安装 flightlink_ecs-1.0.0-py3-none-any.whl
+  ./flightlink_ecs-1.2.0-py3-none-any.whl
 ```
 （如需清华镜像，将 `--index-url` 替换为 `https://pypi.tuna.tsinghua.edu.cn/simple`。）
 
@@ -33,7 +33,7 @@ sha256sum -c SHA256SUMS.txt
 
 # 3. 离线安装到独立虚拟环境
 python3 -m venv /opt/flightlink/venv
-/opt/flightlink/venv/bin/pip install --no-index --find-links ./wheels flightlink-ecs
+/opt/flightlink/venv/bin/pip install --no-index --find-links ./wheels --upgrade flightlink-ecs==1.2.0
 ```
 
 ### 2.3 一键安装与 CLI 初始化（自动配置用户 / systemd / Polkit / SELinux / `flightlink.env`）
@@ -41,7 +41,7 @@ python3 -m venv /opt/flightlink/venv
 # 1. 安装虚拟环境与 /usr/local/bin/flightlink（纯安装，不修改全局系统源）
 sudo bash scripts/install.sh --mirror aliyun        # 或 --mirror tsinghua / --offline-dir <目录>
 
-# 1.5 （可选，如主机曾装过旧版 v0.1）先预览再一键清理旧版残留（不影响 1.0 数据）
+# 1.5 （可选，如主机曾装过旧版 v0.1）先预览再一键清理旧版残留（不影响 1.2.0 数据）
 sudo flightlink clear --dry-run
 sudo flightlink clear
 
@@ -63,9 +63,9 @@ sudo flightlink run [--port 18080]
 > **管理入口安全**：`flightlink-api` 默认仅监听 `127.0.0.1:8000`（可通过 `flightlink init --port <PORT>` 或 `flightlink run --port <PORT>` 自定义端口）；远程访问必须经由 Nginx / Caddy TLS 反向代理提供 HTTPS，且管理入口安全组与业务端口安全组独立。
 >
 > **环境清理命令 `flightlink clear`**：
-> - `sudo flightlink clear`（默认 `--legacy`）：仅按白名单清理旧版 v0.1 残留（`flightlink-capture@.service`、`flightlink-api.service.d`、`flightlink-routerctl`、`flightlink-capture-runner`、旧 sudoers 等），绝不触碰 1.0 数据与归档；
-> - `sudo flightlink clear --runtime`：清理 1.0 孤立 `.candidate.conf` / 孤立 `mavproxy-*.env` / 脱管 router 单元；
-> - `sudo flightlink clear --all --yes`：完整重置 1.0 宿主机状态（停服务、回收本机归属阿里云安全组规则并保护人工规则、清理 unit/env/DB；默认保留 `/var/lib/flightlink/archive`，仅额外指定 `--purge-archives` 时删除归档）；所有模式均支持 `--dry-run` 预览。
+> - `sudo flightlink clear`（默认 `--legacy`）：仅按白名单清理旧版 v0.1 残留（`flightlink-capture@.service`、`flightlink-api.service.d`、`flightlink-routerctl`、`flightlink-capture-runner`、旧 sudoers 等），绝不触碰 1.2.0 数据与归档；
+> - `sudo flightlink clear --runtime`：清理 1.2.0 孤立 `.candidate.conf` / 孤立 `mavproxy-*.env` / 脱管 router 单元；
+> - `sudo flightlink clear --all --yes`：完整重置 1.2.0 宿主机状态（停服务、回收本机归属阿里云安全组规则并保护人工规则、清理 unit/env/DB；默认保留 `/var/lib/flightlink/archive`，仅额外指定 `--purge-archives` 时删除归档）；所有模式均支持 `--dry-run` 预览。
 
 ---
 
@@ -77,7 +77,7 @@ sudo flightlink run [--port 18080]
    flightlink doctor
    sqlite3 /var/lib/flightlink/control.sqlite3 ".backup '/var/backups/flightlink/control-$(date -u +%Y%m%dT%H%M%SZ).sqlite3'"
    ```
-2. 停止管理服务（无需强停正常转发中的 Router，或按维护窗口执行 `flightlink stop`；注意 `flightlink stop` 绝不删归档）。
+2. 在维护窗口停止通道，确认尾日志均已封存。停止管理服务，再次备份一致的数据库、配置和归档。1.2.0 需要重新分配观测端口。
 3. 备份当前 `/opt/flightlink/venv` 为 `/opt/flightlink/venv.prev`，安装新版本 wheel。
 4. 启动管理服务 `flightlink run`，确认 `flightlink doctor` 与 `GET /api/v1/health` 正常；`flightlink-agent` 会先盘点现网 systemd / 套接字 / 云安全组，不盲目重启已有健康组。
 

@@ -169,6 +169,7 @@ class ArchiveSyncEngine:
         self._file_locks: dict[tuple[str, str, str], threading.Lock] = {}
         self._db_init_lock = threading.Lock()
         self._db_initialized = False
+        self._retention: dict[str, int] = {}
 
     def _connect(self) -> sqlite3.Connection:
         self.state_db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -179,6 +180,10 @@ class ArchiveSyncEngine:
             with self._db_init_lock:
                 if not self._db_initialized:
                     conn.executescript(ARCHIVE_SCHEMA_SQL)
+                    # Preserve existing verified files, cursors and local tombstones on upgrade.
+                    columns = {r["name"] for r in conn.execute("PRAGMA table_info(local_sessions)")}
+                    if "known_gaps" not in columns:
+                        conn.execute("ALTER TABLE local_sessions ADD COLUMN known_gaps INTEGER NOT NULL DEFAULT 0")
                     self._db_initialized = True
         return conn
 
@@ -262,6 +267,15 @@ class ArchiveSyncEngine:
                             ecs_instance_id,
                             session_id,
                         ),
+                    )
+
+                if item.get("gaps") or item.get("has_gaps") or not item.get("files"):
+                    conn.execute(
+                        """UPDATE local_sessions SET known_gaps = 1,
+                            local_status = CASE WHEN local_status = 'saved' THEN 'saved_with_source_gaps'
+                                                ELSE local_status END
+                            WHERE ecs_instance_id = ? AND session_id = ?""",
+                        (ecs_instance_id, session_id),
                     )
 
                 for fdesc in item.get("files") or []:
@@ -376,7 +390,7 @@ class ArchiveSyncEngine:
             except ApiError as exc:
                 if exc.status_code == 410 and exc.code == "CURSOR_EXPIRED":
                     retention_gap = True
-                    retention_note = "客户端离线超过云端 14 天保留期，可能缺失早期未同步切片，已从空游标重新对账。"
+                    retention_note = "客户端离线超过云端保留期，可能缺失早期未同步切片，已从空游标重新对账。"
                     cursor_resets += 1
                     if cursor_resets > self.max_cursor_resets_per_cycle:
                         # Record gap & stop cycle — prevent infinite loop!
@@ -398,6 +412,8 @@ class ArchiveSyncEngine:
                     f"Instance mismatch: expected {ecs_instance_id}, got {resp_ecs_id}"
                 )
 
+            if data.get("retention_seconds"):
+                self._retention[ecs_instance_id] = int(data["retention_seconds"])
             items = list(data.get("items") or [])
             next_cursor = data.get("next_cursor")
             discovered += self._persist_batch_and_advance_cursor(
@@ -426,7 +442,7 @@ class ArchiveSyncEngine:
         if expected_sha256 and got_sha.lower() != str(expected_sha256).lower():
             return False
         # Without expected_sha256 or expected_size, cannot prove crash-recovered file integrity safely
-        return bool(expected_sha256) or (expected_size is not None)
+        return bool(expected_sha256) and expected_size is not None
 
     def _recompute_session_status(self, conn: sqlite3.Connection, ecs_instance_id: str, session_id: str) -> None:
         files = conn.execute(
@@ -445,6 +461,10 @@ class ArchiveSyncEngine:
             or f["server_availability"] in ("missing_on_server", "degraded_quota_exceeded")
         ]
 
+        known_gaps = conn.execute(
+            "SELECT known_gaps FROM local_sessions WHERE ecs_instance_id = ? AND session_id = ?",
+            (ecs_instance_id, session_id),
+        ).fetchone()
         if failed_files:
             first = failed_files[0]
             local_status = "failed"
@@ -456,7 +476,7 @@ class ArchiveSyncEngine:
             local_status = "expired_on_server"
             show_retry = 0  # NEVER loop retry expired files
             err_cat = "cloud_expired"
-            err_msg = first["error_message"] or "云端归档已超过 14 天保留期（HTTP 410 ARCHIVE_EXPIRED）"
+            err_msg = first["error_message"] or "云端归档已超过保留期（HTTP 410 ARCHIVE_EXPIRED）"
         elif has_pending:
             local_status = "pending"
             show_retry = 0
@@ -470,6 +490,11 @@ class ArchiveSyncEngine:
             show_retry = 0  # Cloud source missing/degraded -> NEVER prompt user to retry!
             err_cat = "cloud_source_missing"
             err_msg = f"云端缺少或仅含部分来源：{missing_desc}"
+        elif not files or (known_gaps and known_gaps["known_gaps"]):
+            local_status = "saved_with_source_gaps"
+            show_retry = 0
+            err_cat = "archive_gap"
+            err_msg = "归档存在已知缺口" if files else "云端没有提供可校验的文件"
         else:
             local_status = "saved"
             show_retry = 0
@@ -581,7 +606,7 @@ class ArchiveSyncEngine:
                             ecs_instance_id, session_id, source,
                             status="expired_on_server",
                             error_category="cloud_expired",
-                            error_message="云端归档已超过 14 天保留期（HTTP 410 ARCHIVE_EXPIRED），已停止重试。",
+                            error_message="云端归档已超过保留期（HTTP 410 ARCHIVE_EXPIRED），已停止重试。",
                         )
                         summary.files_expired += 1
                         return False, True  # Terminal — never retry expired files!
@@ -682,10 +707,10 @@ class ArchiveSyncEngine:
                         (expected_size is not None and total_bytes != int(expected_size))
                         or (expected_hdr_len is not None and total_bytes != expected_hdr_len)
                     )
-                    manifest_sha_mismatch = bool(expected_sha256 and got_sha.lower() != str(expected_sha256).lower())
+                    manifest_sha_mismatch = not expected_sha256 or got_sha.lower() != str(expected_sha256).lower()
                     header_sha_mismatch = bool(header_sha and got_sha.lower() != str(header_sha).lower())
 
-                    if size_mismatch or manifest_sha_mismatch or header_sha_mismatch:
+                    if expected_size is None or size_mismatch or manifest_sha_mismatch or header_sha_mismatch:
                         try:
                             tmp_path.unlink(missing_ok=True)
                         except OSError:
@@ -1036,6 +1061,7 @@ class ArchiveSyncEngine:
             session_map: dict[str, dict[str, Any]] = {}
             failed_sessions: list[dict[str, Any]] = []
             saved_count = 0
+            incomplete_count = 0
             for s in sessions:
                 sd = dict(s)
                 sd["show_retry_action"] = bool(sd["show_retry_action"])
@@ -1043,17 +1069,20 @@ class ArchiveSyncEngine:
                 session_map[sd["session_id"]] = sd
                 if sd["local_status"] == "failed":
                     failed_sessions.append(sd)
-                elif sd["local_status"] in ("saved", "saved_with_source_gaps"):
+                elif sd["local_status"] == "saved":
                     saved_count += 1
+                elif sd["local_status"] == "saved_with_source_gaps":
+                    incomplete_count += 1
 
             gap_note = ""
             if cursor_row and cursor_row["retention_gap_detected"]:
-                gap_note = str(cursor_row["retention_gap_note"] or "检测到云端 14 天留存窗口缺口")
+                gap_note = str(cursor_row["retention_gap_note"] or "检测到云端留存窗口缺口")
 
             first_failed = failed_sessions[0] if failed_sessions else None
             return {
                 "local_root": str(self.logs_root),
                 "session_states": session_map,
+                "retention_seconds": self._retention.get(ecs_instance_id),
                 "deleted_group_ids": [str(r["group_id"]) for r in deleted_groups],
                 "deleted_session_ids": [str(r["session_id"]) for r in deleted_sessions],
                 "failed_count": len(failed_sessions),
@@ -1061,6 +1090,7 @@ class ArchiveSyncEngine:
                 "failed_session_id": str(first_failed["session_id"]) if first_failed else "",
                 "failed_message": str(first_failed["last_error_message"] or "") if first_failed else "",
                 "saved_count": saved_count,
+                "incomplete_count": incomplete_count,
                 "retention_gap_note": gap_note,
             }
         finally:

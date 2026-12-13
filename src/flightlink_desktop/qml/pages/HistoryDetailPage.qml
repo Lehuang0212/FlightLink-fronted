@@ -68,6 +68,22 @@ Item {
             }
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            visible: Boolean(root.workspaceVm && root.workspaceVm.historyError)
+            Text {
+                text: qsTr("会话状态加载失败 · %1").arg(root.workspaceVm ? root.workspaceVm.historyError || "" : "")
+                color: Theme.bad
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+            }
+            AppButton {
+                compact: true
+                text: qsTr("重试")
+                onClicked: root.workspaceVm.refreshHistory()
+            }
+        }
+
         // Slices list (metadata first; lazy /entries loaded only on expand; NO regular download buttons!)
         ListView {
             objectName: "archiveSessionsListView"
@@ -78,6 +94,13 @@ Item {
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+            footer: AppButton {
+                visible: Boolean(root.workspaceVm && root.workspaceVm.historyHasMore)
+                enabled: Boolean(root.workspaceVm && !root.workspaceVm.historyLoading)
+                text: enabled ? qsTr("加载更多会话") : qsTr("加载中…")
+                onClicked: root.workspaceVm.loadMoreHistorySessions()
+            }
 
             delegate: Rectangle {
                 id: sliceCard
@@ -100,6 +123,10 @@ Item {
                 required property bool entriesHasMore
                 required property string entriesText
                 required property int entriesCount
+                required property string entriesError
+                required property string lastLogAt
+                required property bool hasGaps
+                required property bool hasMissingSources
 
                 objectName: "historySliceCard_" + sliceCard.sessionId
                 width: ListView.view ? ListView.view.width : 800
@@ -154,6 +181,17 @@ Item {
                                     font.pixelSize: Theme.fontXs
                                     color: Theme.text3
                                 }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                elide: Text.ElideRight
+                                text: qsTr("最后日志 %1").arg(sliceCard.lastLogAt)
+                                    + (sliceCard.hasMissingSources ? qsTr(" · 云端缺源") : "")
+                                    + (sliceCard.hasGaps ? qsTr(" · 已知缺口") : "")
+                                color: sliceCard.hasGaps || sliceCard.hasMissingSources ? Theme.warn : Theme.text3
+                                font.pixelSize: Theme.fontXs
                             }
 
                             Text {
@@ -268,6 +306,14 @@ Item {
                             }
                         }
 
+                        Text {
+                            visible: sliceCard.entriesError.length > 0
+                            text: sliceCard.entriesError
+                            color: Theme.bad
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.fontSm
+                        }
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 200
@@ -301,7 +347,7 @@ Item {
 
         Text {
             Layout.alignment: Qt.AlignHCenter
-            visible: Boolean(root.workspaceVm && root.workspaceVm.archiveSessionsModel.count === 0)
+            visible: Boolean(root.workspaceVm && !root.workspaceVm.historyError && !root.workspaceVm.historyLoading && root.workspaceVm.archiveSessionsModel && root.workspaceVm.archiveSessionsModel.count === 0)
             text: qsTr("该端口组暂无已记录的 Router 运行日志切片。")
             font.family: Theme.fontSans
             font.pixelSize: Theme.fontBody
@@ -376,7 +422,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     wrapMode: Text.Wrap
-                    text: qsTr("时间范围：%1\n\n此操作仅删除本机列表记录与本机文档目录中的日志副本，并停止本机再次自动拉取该切片。ECS 云端日志仍会保留 14 天，如需查看可在 ECS 服务器上查找。").arg(root.pendingDeleteTimeRange)
+                    text: qsTr("时间范围：%1\n\n此操作仅删除本机列表记录与本机文档目录中的日志副本，并停止本机再次自动拉取该切片。ECS 云端日志保留至到期日，如需查看可在 ECS 服务器上查找。").arg(root.pendingDeleteTimeRange)
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontSm
                     color: Theme.text2

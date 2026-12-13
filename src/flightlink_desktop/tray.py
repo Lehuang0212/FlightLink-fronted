@@ -16,6 +16,8 @@ from typing import Callable
 
 from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
 
+from flightlink_desktop import __version__
+
 # Win32 constants
 WM_NULL = 0x0000
 WM_DESTROY = 0x0002
@@ -480,7 +482,7 @@ class TrayController(QObject):
             if self._backend is None:
                 self._backend = _Win32TrayBackend(
                     icon_path=self._icon_path,
-                    tooltip="FlightLink Desktop V1.1（点击恢复界面）",
+                    tooltip=f"FlightLink Desktop V{__version__}（点击恢复界面）",
                     on_restore=self._internalRestore.emit,
                     on_quit=self._internalQuit.emit,
                 )

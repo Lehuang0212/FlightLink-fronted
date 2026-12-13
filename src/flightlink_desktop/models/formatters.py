@@ -116,6 +116,7 @@ def format_close_reason(reason: str | None) -> str:
         return DASH
     mapping = {
         "router_stopped": "Router 已停止",
+        "router_restarted": "Router 已重启",
         "admin_group_deleted": "端口组已删除",
         "group_deleted": "端口组已删除",
         "heartbeat_timeout": "飞控心跳超时",
@@ -126,6 +127,12 @@ def format_close_reason(reason: str | None) -> str:
         "retention_expired": "超过云端保留期",
     }
     return mapping.get(raw, raw)
+
+
+def format_peer(group: dict[str, Any], side: str) -> str:
+    status = group.get(f"{side}_peer_status")
+    labels = {"disconnected": "未连接", "unavailable": "观测不可用", "stale": "观测已过期", "ambiguous": "多个候选对端"}
+    return labels.get(status, str(group.get(f"{side}_peer") or DASH))
 
 
 def build_telemetry_cards(telemetry: dict[str, Any] | None, sysid: int | None) -> list[dict[str, Any]]:
@@ -149,6 +156,15 @@ def build_telemetry_cards(telemetry: dict[str, Any] | None, sysid: int | None) -
     ground_speed = t.get("ground_speed_mps")
     rx_kbps = t.get("rx_rate_kbps")
     tx_kbps = t.get("tx_rate_kbps")
+    rate_source = str(t.get("rate_source") or "")
+    rx_layer, _, tx_layer = rate_source.partition("+")
+    if not tx_layer and rx_layer == "conntrack_udp":
+        tx_layer = rx_layer
+    if rate_source == "loopback":
+        tx_kbps = None
+    layer_names = {"loopback": "回环观测", "conntrack_udp": "UDP 估算", "ss_tcp": "TCP 计数"}
+    rx_caption = "DTU → ECS" + (f" · {layer_names[rx_layer]}" if rx_layer in layer_names else "")
+    tx_caption = "ECS → 地面站" + (f" · {layer_names[tx_layer]}" if tx_layer in layer_names else "")
     pkt_lost = t.get("packets_lost")
     pkt_recv = t.get("packets_received")
     pkt_loss_pct = t.get("packet_loss_pct")
@@ -229,10 +245,10 @@ def build_telemetry_cards(telemetry: dict[str, Any] | None, sysid: int | None) -
         gs_sub = f"{gs_num * 3.6:.1f} km/h"
 
     # 10. RX rate KB/s (preserve 0.0 -> "0.00 KB/s")
-    rx_val = f"{float(rx_kbps):.2f} KB/s" if rx_kbps is not None else DASH
+    rx_val = f"{float(rx_kbps) / 8:.2f} KB/s" if rx_kbps is not None else DASH
 
     # 11. TX rate KB/s (preserve 0.0 -> "0.00 KB/s")
-    tx_val = f"{float(tx_kbps):.2f} KB/s" if tx_kbps is not None else DASH
+    tx_val = f"{float(tx_kbps) / 8:.2f} KB/s" if tx_kbps is not None else DASH
 
     # 12. Packets lost / received + loss %
     if pkt_lost is None and pkt_recv is None:
@@ -246,7 +262,7 @@ def build_telemetry_cards(telemetry: dict[str, Any] | None, sysid: int | None) -
         if pkt_loss_pct is not None:
             loss_num = float(pkt_loss_pct)
             pkt_sub = f"丢包率 {loss_num:.1f}%"
-            pkt_tone = "warn" if loss_num > 2.0 else "default"
+            pkt_tone = "warn" if t.get("loss_reliable") is True and loss_num > 2.0 else "default"
         else:
             pkt_sub = DASH
             pkt_tone = "default"
@@ -261,8 +277,8 @@ def build_telemetry_cards(telemetry: dict[str, Any] | None, sysid: int | None) -
         _card("altitude_msl_m", "海拔", alt_msl_val, "MSL 高度"),
         _card("relative_altitude_m", "相对高度", alt_rel_val, "相对起飞点"),
         _card("ground_speed_mps", "地速", gs_val, gs_sub),
-        _card("rx_rate_kbps", "飞控接收速率", rx_val, "从 DTU 到 ECS"),
-        _card("tx_rate_kbps", "地面站发送速率", tx_val, "从 ECS 到地面站"),
+        _card("rx_rate_kbps", "飞控接收速率", rx_val, rx_caption),
+        _card("tx_rate_kbps", "地面站发送速率", tx_val, tx_caption),
         _card("packets", "丢包 / 收包", pkt_val, pkt_sub, pkt_tone),
     ]
 

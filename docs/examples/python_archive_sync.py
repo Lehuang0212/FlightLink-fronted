@@ -396,10 +396,10 @@ class ArchiveAutoSaveClient:
                 body = resp.json()
                 code = body.get("error", {}).get("code")
                 if code == "CURSOR_EXPIRED":
-                    # Client was offline past cloud 7-day retention window -> record gap & reconcile from empty cursor!
+                    # Client was offline past cloud retention window -> record gap & reconcile from empty cursor!
                     retention_gap = True
                     retention_note = (
-                        "Client offline past cloud 7-day retention window; earlier sealed sessions may have expired before sync."
+                        "Client offline past cloud retention window; earlier sealed sessions may have expired before sync."
                     )
                     cursor = None
                     continue
@@ -467,7 +467,7 @@ class ArchiveAutoSaveClient:
             local_status = "expired_on_server"
             show_retry = 0  # Do NOT loop retry expired cloud files!
             err_cat = "cloud_expired"
-            err_msg = first["error_message"] or "Expired on cloud after 7-day retention window"
+            err_msg = first["error_message"] or "Expired on cloud after retention window"
         elif has_pending:
             local_status = "pending"
             show_retry = 0
@@ -594,7 +594,7 @@ class ArchiveAutoSaveClient:
             self._record_file_error(
                 ecs_instance_id, session_id, source,
                 status="expired_on_server", error_category="cloud_expired",
-                error_message="Cloud archive exceeded 7-day retention window (HTTP 410 ARCHIVE_EXPIRED).",
+                error_message="Cloud archive exceeded retention window (HTTP 410 ARCHIVE_EXPIRED).",
             )
             summary.files_expired += 1
             return False, True  # Terminal: NEVER loop retry expired cloud files!

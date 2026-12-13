@@ -1,4 +1,4 @@
-"""FlightLink Desktop 1.0 application bootstrap (QGuiApplication + QQmlApplicationEngine)."""
+"""FlightLink Desktop application bootstrap (QGuiApplication + QQmlApplicationEngine)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QPalette, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
 
+from flightlink_desktop import __version__
 from flightlink_desktop.api.auth import AuthCoordinator
 from flightlink_desktop.api.client import FlightLinkApiClient
 from flightlink_desktop.api.credentials import CredentialStore
@@ -98,6 +99,9 @@ class DesktopRuntime:
         saved = int(snap.get("saved_count", 0))
         failed = int(snap.get("failed_count", 0))
         status_text = f"已自动保存 {saved} 个切片" if saved > 0 else "自动归档已启用"
+        incomplete = int(snap.get("incomplete_count", 0))
+        if incomplete:
+            status_text += f" · {incomplete} 个归档不完整"
         if failed > 0:
             status_text = f"自动归档失败 {failed} 个切片"
         self.workspace_vm.update_archive_summary(
@@ -109,6 +113,7 @@ class DesktopRuntime:
             status_text=status_text,
             retention_gap_note=str(snap.get("retention_gap_note", "")),
             session_states=dict(snap.get("session_states") or {}),
+            retention_seconds=snap.get("retention_seconds"),
             deleted_group_ids=list(snap.get("deleted_group_ids") or []),
             deleted_session_ids=list(snap.get("deleted_session_ids") or []),
         )
@@ -219,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
     os.environ["QT_QUICK_CONTROLS_STYLE"] = "Basic"
     app = QGuiApplication([sys.argv[0], *qt_args])
     app.setApplicationName("FlightLink Desktop")
-    app.setApplicationVersion("1.1.0")
+    app.setApplicationVersion(__version__)
     app.setOrganizationName("FlightLink")
     apply_light_app_palette(app)
     app.setQuitOnLastWindowClosed(False)

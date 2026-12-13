@@ -30,7 +30,7 @@ ApplicationWindow {
     minimumWidth: isAuthed ? 1024 : 360
     minimumHeight: isAuthed ? 640 : 480
     visible: true
-    title: qsTr("FlightLink Desktop V1.1")
+    title: qsTr("FlightLink Desktop V%1").arg(Qt.application.version)
     color: Theme.bg
     flags: Qt.Window | Qt.FramelessWindowHint
 
@@ -91,6 +91,9 @@ ApplicationWindow {
     }
 
     onIsAuthedChanged: applyWindowMode(isAuthed)
+    onVisibilityChanged: if (root.workspaceVm)
+        root.workspaceVm.setWindowVisible(visibility !== Window.Hidden && visibility !== Window.Minimized)
+    onSystemReducedMotionChanged: Theme.reducedMotion = root.systemReducedMotion
 
     Component.onCompleted: {
         Theme.reducedMotion = root.systemReducedMotion
@@ -142,7 +145,7 @@ ApplicationWindow {
                 }
 
                 Label {
-                    text: qsTr("V1.1")
+                    text: "V" + Qt.application.version
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontSm
                     color: Theme.text3

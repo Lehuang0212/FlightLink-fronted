@@ -38,7 +38,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 elide: Text.ElideRight
-                text: qsTr("按端口组与 Router 运行周期归档 · 停止 Router 封存切片后自动保存到本机，ECS 云端保留 14 天，本机删除不影响 ECS 留存")
+                text: qsTr("按端口组与 Router 运行周期归档 · 停止 Router 封存切片后自动保存到本机，ECS 云端保留 %1，本机删除不影响 ECS 留存").arg(root.workspaceVm && root.workspaceVm.retentionText || "默认 14 天")
                 font.family: Theme.fontSans
                 font.pixelSize: Theme.fontSm
                 color: Theme.text3
@@ -50,6 +50,14 @@ Item {
                 text: qsTr("刷新")
                 onClicked: if (root.workspaceVm) root.workspaceVm.loadArchiveGroups()
             }
+        }
+
+        Text {
+            visible: Boolean(root.workspaceVm && root.workspaceVm.historyError)
+            text: qsTr("历史列表加载失败 · %1").arg(root.workspaceVm ? root.workspaceVm.historyError || "" : "")
+            color: Theme.bad
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
         }
 
         // Retention gap notice (shown when 410 CURSOR_EXPIRED detected)
@@ -247,7 +255,7 @@ Item {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.margins: 32
-                    visible: Boolean(root.workspaceVm && root.workspaceVm.archiveGroupsModel.count === 0)
+                    visible: Boolean(root.workspaceVm && root.workspaceVm.archiveGroupsModel && root.workspaceVm.archiveGroupsModel.count === 0)
                     text: qsTr("还没有端口组或未到期的历史归档记录。")
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontBody
@@ -322,7 +330,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     wrapMode: Text.Wrap
-                    text: qsTr("此操作仅删除本机显示记录与本机文档目录中的日志副本，并停止本机再次自动拉取该组历史。ECS 云端日志仍会保留 14 天，如需查看可在 ECS 服务器上查找。")
+                    text: qsTr("此操作仅删除本机显示记录与本机文档目录中的日志副本，并停止本机再次自动拉取该组历史。ECS 云端日志保留至到期日，如需查看可在 ECS 服务器上查找。")
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontSm
                     color: Theme.text2

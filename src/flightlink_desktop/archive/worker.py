@@ -178,7 +178,7 @@ class ArchiveSyncWorker(QObject):
                 try:
                     self.engine.delete_local_group(req_ecs_id, gid)
                     ok = True
-                    msg = "已删除本机历史记录与本地副本（ECS 云端保留 14 天）"
+                    msg = "已删除本机历史记录与本地副本（ECS 云端保留至到期日）"
                 except Exception as exc:
                     msg = f"删除本机历史记录失败：{exc}"
                 self._emit_snapshot_if_current(req_epoch, req_ecs_id)
@@ -193,7 +193,7 @@ class ArchiveSyncWorker(QObject):
                 try:
                     self.engine.delete_local_session(req_ecs_id, gid, sid)
                     ok = True
-                    msg = "已删除本机切片记录与本地副本（ECS 云端保留 14 天）"
+                    msg = "已删除本机切片记录与本地副本（ECS 云端保留至到期日）"
                 except Exception as exc:
                     msg = f"删除本机切片记录失败：{exc}"
                 self._emit_snapshot_if_current(req_epoch, req_ecs_id)

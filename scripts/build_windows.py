@@ -1,4 +1,4 @@
-"""Build and audit the Windows x64 portable bundle for FlightLink Desktop 1.0."""
+"""Build and audit the Windows x64 portable bundle for FlightLink Desktop."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from release_version import checked_version
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = ROOT / "packaging" / "flightlink_desktop.spec"
 DIST_DIR = ROOT / "dist" / "FlightLinkDesktop"
@@ -15,6 +17,7 @@ EXE_PATH = DIST_DIR / "FlightLinkDesktop.exe"
 
 
 def main() -> int:
+    version = checked_version(ROOT)
     pyinstaller = Path(sys.executable).parent / "pyinstaller.exe"
     if not pyinstaller.exists():
         raise FileNotFoundError(f"PyInstaller not found at {pyinstaller}")

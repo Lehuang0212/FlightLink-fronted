@@ -158,10 +158,13 @@ Rectangle {
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-                onCountChanged: {
-                    if (root.logModel && root.logModel.follow && count > 0)
-                        Qt.callLater(logListView.positionViewAtEnd)
+                function followEnd() {
+                    if (visible && root.logModel && root.logModel.follow && count > 0)
+                        positionViewAtEnd()
                 }
+                // Coalesce insert + trim and re-check follow after the layout pass.
+                onCountChanged: Qt.callLater(logListView.followEnd)
+                onVisibleChanged: if (visible) Qt.callLater(logListView.followEnd)
 
                 delegate: Rectangle {
                     id: rowRect

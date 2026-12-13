@@ -1,3 +1,5 @@
+> **历史资料**　本文件保留原版设计或验收记录。1.2.0 按 Router 运行轮次归档，默认保留 14 天。当前接口以 [OpenAPI](api/openapi.yaml) 为准。
+
 # FlightLink ECS 后端 1.0｜实施计划（含已审核增量变更与 P0 环境档案）
 
 > **目标仓库**：`D:\Workspace\Mavproxy\FlightLink-backend`（远端 `https://github.com/Lehuang0212/FlightLink-backend.git`，新后端在 `main` 分支，旧版保留在 `old-version-0.1` 分支）

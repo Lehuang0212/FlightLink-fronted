@@ -11,6 +11,7 @@ from flightlink_desktop.models.formatters import (
     DASH,
     format_close_reason,
     format_local_time,
+    format_peer,
     lifecycle_status_meta,
     mavproxy_status_meta,
     router_status_meta,
@@ -164,8 +165,8 @@ class GroupListModel(QAbstractListModel):
             "desired_state": str(raw.get("desired_state", "stopped")),
             "fc_state": str(raw.get("fc_state", "offline")),
             "gcs_state": str(raw.get("gcs_state", "disconnected")),
-            "dtu_peer": str(raw["dtu_peer"]) if raw.get("dtu_peer") else DASH,
-            "gcs_peer": str(raw["gcs_peer"]) if raw.get("gcs_peer") else DASH,
+            "dtu_peer": format_peer(raw, "dtu"),
+            "gcs_peer": format_peer(raw, "gcs"),
             "sysid_text": f"SYSID {sysid}" if sysid is not None else "SYSID —",
             "link_quality_text": f"{int(lq)}%" if lq is not None else DASH,
             "rtt_text": f"{int(rtt)} ms" if rtt is not None else DASH,
@@ -223,6 +224,7 @@ class LiveLogListModel(QAbstractListModel):
     countChanged = Signal()
     followChanged = Signal()
     unreadCountChanged = Signal()
+    clearRequested = Signal()
 
     EventIdRole = Qt.ItemDataRole.UserRole + 1
     GroupIdRole = Qt.ItemDataRole.UserRole + 2
@@ -243,7 +245,7 @@ class LiveLogListModel(QAbstractListModel):
         self._follow: bool = True
         self._unread_count: int = 0
         self._cursor: str = ""
-        self._cleared_floor_count: int = 0
+        self.generation = 0
 
     @Property(int, notify=countChanged)
     def count(self) -> int:
@@ -315,14 +317,15 @@ class LiveLogListModel(QAbstractListModel):
 
     @Slot()
     def clearLocalDisplay(self) -> None:
-        """Local clear only moves display start; preserves server cursor and never calls backend."""
+        """Drop obsolete replies before asking the workspace for a server watermark."""
+        self.generation += 1
+        self.clearRequested.emit()
         if not self._rows:
             return
         count = len(self._rows)
         self.beginRemoveRows(QModelIndex(), 0, count - 1)
         self._rows.clear()
         self.endRemoveRows()
-        self._cleared_floor_count += count
         if self._unread_count:
             self._unread_count = 0
             self.unreadCountChanged.emit()
@@ -332,7 +335,7 @@ class LiveLogListModel(QAbstractListModel):
         """Full reset used ONLY when user changes filters, switches group, or logs out."""
         self._cursor = ""
         self._seen_ids.clear()
-        self._cleared_floor_count = 0
+        self.generation += 1
         if self._unread_count:
             self._unread_count = 0
             self.unreadCountChanged.emit()
@@ -491,6 +494,8 @@ class ArchiveGroupListModel(QAbstractListModel):
                     "latest_status": latest_status,
                 }
             )
+        if self._items == normalized:
+            return
         self.beginResetModel()
         self._items = normalized
         self.endResetModel()
@@ -540,13 +545,17 @@ class ArchiveSessionListModel(QAbstractListModel):
     EntriesHasMoreRole = Qt.ItemDataRole.UserRole + 19
     EntriesTextRole = Qt.ItemDataRole.UserRole + 20
     EntriesCountRole = Qt.ItemDataRole.UserRole + 21
+    EntriesErrorRole = Qt.ItemDataRole.UserRole + 22
+    LastLogAtRole = Qt.ItemDataRole.UserRole + 23
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._items: list[dict[str, Any]] = []
         self._expanded_ids: set[str] = set()
         self._local_states: dict[str, dict[str, Any]] = {}
-        self._entries_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self._scope = ("", "")
+        self._entries_cache: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+        self._versions: dict[tuple[str, str], tuple] = {}
         self._active_source: dict[str, str] = {}
 
     @Property(int, notify=countChanged)
@@ -581,6 +590,8 @@ class ArchiveSessionListModel(QAbstractListModel):
             self.EntriesHasMoreRole: b"entriesHasMore",
             self.EntriesTextRole: b"entriesText",
             self.EntriesCountRole: b"entriesCount",
+            self.EntriesErrorRole: b"entriesError",
+            self.LastLogAtRole: b"lastLogAt",
         }
 
     @staticmethod
@@ -589,6 +600,8 @@ class ArchiveSessionListModel(QAbstractListModel):
         local_state: dict[str, Any] | None,
         has_missing_sources: bool,
     ) -> tuple[str, str, str, str, bool]:
+        if session_status == "sealing":
+            return ("sealing", "待封存完成", "idle", "封存完成后自动保存到本机", False)
         if session_status != "sealed":
             return ("in_progress", "会话进行中", "idle", "切片封存后将自动保存到本机文档目录", False)
         if not local_state:
@@ -596,14 +609,18 @@ class ArchiveSessionListModel(QAbstractListModel):
         st = str(local_state.get("local_status", "pending"))
         msg = str(local_state.get("last_error_message") or "")
         show_retry = bool(local_state.get("show_retry_action", False))
+        if st == "saved" and has_missing_sources:
+            return ("saved_with_source_gaps", "已保存（云端缺源）", "warn", "云端缺少部分日志来源", False)
         if st == "saved":
             return ("saved", "已自动保存", "ok", "", False)
+        if st == "saved_with_source_gaps" and local_state.get("last_error_category") == "archive_gap":
+            return (st, "归档有缺口", "warn", msg or "已知缺口", False)
         if st == "saved_with_source_gaps":
             return ("saved_with_source_gaps", "已保存（云端缺源）", "warn", msg or "云端缺少部分日志来源", False)
         if st == "failed":
             return ("failed", "本机保存失败", "bad", msg or "自动保存失败，请点击重新下载日志", show_retry)
         if st == "expired_on_server":
-            return ("expired_on_server", "云端已过期", "warn", msg or "云端已超过 14 天保留期，已停止重试", False)
+            return ("expired_on_server", "云端已过期", "warn", msg or "云端已超过保留期，已停止重试", False)
         if st == "downloading":
             return ("downloading", "正在自动保存…", "warn", "", False)
         if has_missing_sources:
@@ -616,11 +633,17 @@ class ArchiveSessionListModel(QAbstractListModel):
         row = self._items[index.row()]
         sid = row["session_id"]
         src = self._active_source.get(sid, "router")
-        cache = self._entries_cache.get((sid, src), {})
+        cache = self.entries_state(sid, src)
         local_code, local_label, local_tone, local_detail, show_retry = self._local_status_display(
             row["status"], self._local_states.get(sid), row["has_missing_sources"]
         )
 
+        if row["has_gaps"] and local_code in ("saved", "saved_with_source_gaps") and not row["has_missing_sources"]:
+            local_code, local_label, local_tone = "saved_with_source_gaps", "已保存（有缺口）", "warn"
+        if role == self.LastLogAtRole:
+            return row["last_log_at"]
+        if role == self.EntriesErrorRole:
+            return cache.get("error", "")
         if role == self.SessionIdRole:
             return sid
         if role == self.GroupIdRole:
@@ -675,9 +698,32 @@ class ArchiveSessionListModel(QAbstractListModel):
             start_s = format_local_time(s.get("first_observed_at"), with_date=True)
             end_s = format_local_time(s.get("ended_at"), with_date=True) if s.get("ended_at") else DASH
             sysid = s.get("sysid")
+            sid = str(s.get("session_id", ""))
+            descriptors = {f["source"]: f for f in s.get("files") or [] if f.get("source")}
+            for source in ("router", "mavproxy"):
+                file = descriptors.get(source, {})
+                version = (status_val, file.get("line_count"), file.get("sha256"),
+                           file.get("availability"), file.get("file_id"), s.get("has_gaps"),
+                           file.get("content_revision"), file.get("revision"),
+                           s.get("content_revision"), s.get("revision"))
+                previous = self._versions.get((sid, source))
+                if previous and version != previous:
+                    # A growing live file is append-only. Sealing, replacement or
+                    # truncation requires re-reading all previously visible pages.
+                    growing = (status_val == previous[0] == "active" and version[2:] == previous[2:]
+                               and (version[1] or 0) >= (previous[1] or 0))
+                    if not growing:
+                        cache = self.entries_state(sid, source)
+                        cache["reload_count"] = cache.get("count", 0)
+                        cache["loaded"] = cache["loading"] = False
+                        cache["next_cursor"] = ""
+                        cache["has_more"] = False
+                        cache["generation"] = cache.get("generation", 0) + 1
+                self._versions[sid, source] = version
             normalized.append(
                 {
-                    "session_id": str(s.get("session_id", "")),
+                    "session_id": sid,
+                    "last_log_at": format_local_time(s.get("last_log_at"), with_date=True),
                     "group_id": str(s.get("group_id", "")),
                     "status": status_val,
                     "status_label": status_label,
@@ -686,13 +732,43 @@ class ArchiveSessionListModel(QAbstractListModel):
                     "expires_at": format_local_time(s.get("expires_at"), with_date=True) if s.get("expires_at") else DASH,
                     "sysid_text": f"SYSID {sysid}" if sysid is not None else "无飞控接入",
                     "has_gaps": bool(s.get("has_gaps", False)),
-                    "has_missing_sources": bool(s.get("has_missing_sources", False)),
+                    "has_missing_sources": bool(s.get("has_missing_sources", False)) or any(
+                        f.get("availability") in ("missing_on_server", "degraded_quota_exceeded")
+                        for f in descriptors.values()
+                    ),
                 }
             )
+        old = [row["session_id"] for row in self._items]
+        new = [row["session_id"] for row in normalized]
+        if new[:len(old)] == old:
+            for i in range(len(old)):
+                if normalized[i] != self._items[i]:
+                    self._items[i] = normalized[i]
+                    self._emit_row_changed(old[i])
+            if len(new) > len(old):
+                self.beginInsertRows(QModelIndex(), len(old), len(new) - 1)
+                self._items.extend(normalized[len(old):])
+                self.endInsertRows()
+                self.countChanged.emit()
+            return
         self.beginResetModel()
         self._items = normalized
         self.endResetModel()
         self.countChanged.emit()
+
+    def set_scope(self, server: str, group: str) -> None:
+        if self._scope != (server, group):
+            self.clear()
+            self._scope = (server, group)
+
+    def entries_state(self, session_id: str, source: str) -> dict[str, Any]:
+        return self._entries_cache.setdefault((*self._scope, session_id, source), {})
+
+    def needs_refresh(self, session_id: str, source: str) -> bool:
+        state = self.entries_state(session_id, source)
+        status = self._versions.get((session_id, source), ("",))[0]
+        return not state.get("loading") and (not state.get("loaded") or
+                (status != "sealed" and not state.get("has_more")))
 
     def set_expanded(self, session_id: str, expanded: bool) -> None:
         if expanded:
@@ -712,14 +788,18 @@ class ArchiveSessionListModel(QAbstractListModel):
         return self._active_source.get(session_id, "router")
 
     def get_entries_cursor(self, session_id: str, source: str) -> str:
-        return str(self._entries_cache.get((session_id, source), {}).get("next_cursor") or "")
+        return str(self.entries_state(session_id, source).get("next_cursor") or "")
 
     def has_entries_loaded(self, session_id: str, source: str) -> bool:
-        return bool(self._entries_cache.get((session_id, source), {}).get("loaded", False))
+        return bool(self.entries_state(session_id, source).get("loaded", False))
 
     def set_entries_loading(self, session_id: str, source: str, loading: bool) -> None:
-        entry = self._entries_cache.setdefault((session_id, source), {"lines": [], "rendered_text": "", "count": 0})
+        entry = self.entries_state(session_id, source)
         entry["loading"] = loading
+        self._emit_row_changed(session_id)
+
+    def entries_failed(self, session_id: str, source: str, message: str) -> None:
+        self.entries_state(session_id, source).update(error=message, loading=False)
         self._emit_row_changed(session_id)
 
     def append_entries_page(
@@ -732,10 +812,21 @@ class ArchiveSessionListModel(QAbstractListModel):
         has_more: bool,
         source_availability: str = "available",
         missing_reason: str | None = None,
+        reset: bool = False,
+        has_gaps: bool = False,
     ) -> None:
-        entry = self._entries_cache.setdefault((session_id, source), {"lines": [], "rendered_text": "", "count": 0})
-        lines: list[str] = entry["lines"]
+        entry = self.entries_state(session_id, source)
+        if reset:
+            entry.clear()
+        lines: list[str] = entry.setdefault("lines", [])
+        seen = entry.setdefault("seen", set())
+        prior_count = len(lines)
         for it in items:
+            event_id = it.get("event_id")
+            if event_id is not None:
+                if event_id in seen:
+                    continue
+                seen.add(event_id)
             ts = format_local_time(it.get("ts"), with_ms=True)
             lvl = str(it.get("level", "INFO")).upper()
             txt = str(it.get("text", ""))
@@ -747,13 +838,20 @@ class ArchiveSessionListModel(QAbstractListModel):
             else:
                 rendered = "（该来源暂无日志正文）"
         else:
-            rendered = "\n".join(lines)
+            rendered = entry["rendered_text"] if prior_count == len(lines) else "\n".join(lines)
         entry["rendered_text"] = rendered
         entry["count"] = len(lines)
-        entry["next_cursor"] = next_cursor or ""
+        entry["next_cursor"] = next_cursor or entry.get("next_cursor", "")
+        entry["error"] = "该来源有已知缺口" if has_gaps else ""
+        version = self._versions.get((session_id, source))
+        if version and version[0] == "sealed" and not has_more and version[1] is not None:
+            if source_availability == "available" and int(version[1]) != len(lines):
+                entry["error"] = f"已加载 {len(lines)} 行，封存清单为 {version[1]} 行，正文待重新核对"
+                entry["reload_count"] = len(lines)
+                entry["next_cursor"] = ""
         entry["has_more"] = has_more
         entry["loading"] = False
-        entry["loaded"] = True
+        entry["loaded"] = "reload_count" not in entry
         self._emit_row_changed(session_id)
 
     def remove_session(self, session_id: str) -> None:
@@ -763,7 +861,7 @@ class ArchiveSessionListModel(QAbstractListModel):
                 self._active_source.pop(session_id, None)
                 self._local_states.pop(session_id, None)
                 for key in list(self._entries_cache.keys()):
-                    if key[0] == session_id:
+                    if key[-2] == session_id:
                         self._entries_cache.pop(key, None)
                 self.beginRemoveRows(QModelIndex(), idx, idx)
                 self._items.pop(idx)
@@ -772,6 +870,8 @@ class ArchiveSessionListModel(QAbstractListModel):
                 return
 
     def update_local_states(self, states_by_session: dict[str, dict[str, Any]]) -> None:
+        if self._local_states == states_by_session:
+            return
         self._local_states = dict(states_by_session)
         if self._items:
             self.dataChanged.emit(self.index(0, 0), self.index(len(self._items) - 1, 0))
@@ -779,6 +879,7 @@ class ArchiveSessionListModel(QAbstractListModel):
     def clear(self) -> None:
         self._expanded_ids.clear()
         self._entries_cache.clear()
+        self._versions.clear()
         self._active_source.clear()
         if not self._items:
             return

@@ -52,6 +52,7 @@ class FlightLinkApiClient:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self.auth = auth
+        self.server_version = ""
         self._timeout = timeout
         self._transport = transport
         self._client_lock = threading.Lock()
@@ -186,6 +187,7 @@ class FlightLinkApiClient:
             bundle=bundle,
             remember_refresh=remember_refresh,
         )
+        self.server_version = health.version
         return health, bundle
 
     def restore_session(self, raw_server_url: str, username: str, refresh_token: str) -> tuple[HealthResult, TokenBundle]:
@@ -198,6 +200,7 @@ class FlightLinkApiClient:
             bundle=bundle,
             remember_refresh=True,
         )
+        self.server_version = health.version
         return health, bundle
 
     def logout(self) -> None:
@@ -502,9 +505,15 @@ class FlightLinkApiClient:
         q: str = "",
         cursor: str = "",
         limit: int = 100,
+        mode: str = "",
+        run_id: str = "",
         expected_epoch: int | None = None,
     ) -> dict[str, Any]:
         params: dict[str, Any] = {"source": source, "level": level, "limit": limit}
+        if mode:
+            params["mode"] = mode
+        if run_id:
+            params["run_id"] = run_id
         if group_id:
             params["group_id"] = group_id
         if q:

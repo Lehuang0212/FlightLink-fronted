@@ -121,7 +121,7 @@ FocusScope {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     elide: Text.ElideRight
-                    text: qsTr("FlightLink Desktop V1.1")
+                    text: qsTr("FlightLink Desktop V%1").arg(Qt.application.version)
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontXl
                     font.weight: Font.Medium

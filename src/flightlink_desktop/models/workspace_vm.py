@@ -16,6 +16,7 @@ from flightlink_desktop.models.formatters import (
     component_status_meta,
     format_bytes,
     format_local_time,
+    format_peer,
     format_service_cards,
     lifecycle_status_meta,
 )
@@ -43,6 +44,7 @@ class WorkspaceViewModel(QObject):
     overviewChanged = Signal()
     groupsFilterChanged = Signal()
     detailChanged = Signal()
+    telemetryChanged = Signal()
     logsFilterChanged = Signal()
     historyChanged = Signal()
     searchChanged = Signal()
@@ -77,6 +79,7 @@ class WorkspaceViewModel(QObject):
         self._highlight_slice_id: str = ""
 
         # Switch #2: Pause live updates (only affects UI read polling, NEVER archive/operations)
+        self._window_visible = True
         self._live_updates_enabled: bool = True
         self._last_sync_text: str = "--:--:--"
 
@@ -122,6 +125,7 @@ class WorkspaceViewModel(QObject):
         self._detail_fc_state: str = "offline"
         self._detail_gcs_state: str = "disconnected"
         self._detail_stale: bool = False
+        self._rx_traffic = self._tx_traffic = False
         self._detail_observed_at: str = DASH
         self._detail_services: list[dict[str, Any]] = []
         self._detail_telemetry: list[dict[str, Any]] = build_telemetry_cards(None, None)
@@ -141,13 +145,26 @@ class WorkspaceViewModel(QObject):
         self._logs_source_filter: str = "all"
         self._logs_level_filter: str = "all"
         self._logs_query_filter: str = ""
-        self._logs_seq: int = 0
+        # Opaque per-scope watermarks. None means a clear still needs confirmation.
+        self._floors: dict[tuple[str, str, str], str | None] = {}
+        self._run_id = ""
+        self._legacy = False
+        self._live_logs_model.clearRequested.connect(lambda: self._clear_log(""))
+        self._detail_router_logs.clearRequested.connect(lambda: self._clear_log("router"))
+        self._detail_mavproxy_logs.clearRequested.connect(lambda: self._clear_log("mavproxy"))
 
         # History state
         self._archive_groups_model = ArchiveGroupListModel(self)
         self._archive_sessions_model = ArchiveSessionListModel(self)
         self._history_group_meta: dict[str, Any] = {}
         self._history_seq: int = 0
+        self._history_server = ""
+        self._history_cursor = ""
+        self._history_error = ""
+        self._history_loading = False
+        self._history_groups_loading = False
+        self._known_local_sessions: set[str] = set()
+        self._retention_text = "默认 14 天"
         self._raw_archive_groups: list[dict[str, Any]] = []
         self._raw_archive_sessions: list[dict[str, Any]] = []
         self._local_deleted_groups: set[str] = set()
@@ -200,11 +217,21 @@ class WorkspaceViewModel(QObject):
         self._logs_timer.setInterval(detail_interval_ms)
         self._logs_timer.timeout.connect(self.pollLiveLogs)
 
+        self._history_timer = QTimer(self)
+        self._history_timer.setInterval(10000)
+        self._history_timer.timeout.connect(self.refreshHistory)
+
     # ---- Session lifecycle hooks ----
 
     @Slot(int, str, str)
     def onSessionStarted(self, epoch: int, ecs_instance_id: str, server_url: str) -> None:
         self._active_epoch = epoch
+        self._history_server = f"{server_url}|{ecs_instance_id}"
+        version = self._api.server_version
+        self._legacy = False
+        if isinstance(version, str):
+            parts = version.lstrip("v").split(".")[:2]
+            self._legacy = len(parts) == 2 and all(p.isdecimal() for p in parts) and tuple(map(int, parts)) < (1, 2)
         self._authenticated = True
         self._route = "overview"
         self._active_group_id = ""
@@ -223,8 +250,25 @@ class WorkspaceViewModel(QObject):
         for k in self._in_flight:
             self._in_flight[k] = False
         self._detail_seq += 1
-        self._logs_seq += 1
+        self._run_id = ""
+        self._floors.clear()
+        self._logs_group_filter = self._logs_query_filter = ""
+        self._logs_source_filter = self._logs_level_filter = "all"
+        self.logsFilterChanged.emit()
+        self._group_name_map.clear()
         self._history_seq += 1
+        self._history_loading = self._history_groups_loading = False
+        self._history_cursor = self._history_error = ""
+        self._history_group_meta = {}
+        self._archive_local_root = ""
+        self._archive_failed_count = 0
+        self._archive_failed_group_id = self._archive_failed_session_id = ""
+        self._archive_failed_message = self._archive_retention_gap_note = ""
+        self._archive_status_text = "自动归档就绪"
+        self.archiveStatusSummaryChanged.emit()
+        self._known_local_sessions.clear()
+        self._archive_sessions_model.update_local_states({})
+        self._retention_text = "默认 14 天"
         self._components = []
         self._overview_groups_model.clear()
         self._group_list_model.clear()
@@ -241,6 +285,8 @@ class WorkspaceViewModel(QObject):
         self._detail_etag = ""
         self._detail_services = []
         self._detail_telemetry = build_telemetry_cards(None, None)
+        self._rx_traffic = self._tx_traffic = False
+        self.telemetryChanged.emit()
         self._detail_telemetry_note = "暂无遥测"
         self._detail_error = ""
         self._detail_router_logs_error = ""
@@ -404,7 +450,15 @@ class WorkspaceViewModel(QObject):
     def detailServices(self) -> list[dict[str, Any]]:
         return self._detail_services
 
-    @Property("QVariantList", notify=detailChanged)
+    @Property(bool, notify=detailChanged)
+    def detailRxTraffic(self) -> bool:
+        return self._rx_traffic and not self._detail_error
+
+    @Property(bool, notify=detailChanged)
+    def detailTxTraffic(self) -> bool:
+        return self._tx_traffic and not self._detail_error
+
+    @Property("QVariantList", notify=telemetryChanged)
     def detailTelemetryCards(self) -> list[dict[str, Any]]:
         return self._detail_telemetry
 
@@ -466,6 +520,26 @@ class WorkspaceViewModel(QObject):
         return self._logs_query_filter
 
     # History properties
+    @Property(bool, notify=historyChanged)
+    def historyHasMore(self) -> bool:
+        return bool(self._history_cursor)
+
+    @Property(bool, notify=historyChanged)
+    def historyLoading(self) -> bool:
+        return self._history_loading
+
+    @Property(str, notify=historyChanged)
+    def historyError(self) -> str:
+        return self._history_error
+
+    @Property(str, notify=archiveStatusSummaryChanged)
+    def retentionText(self) -> str:
+        return self._retention_text
+
+    @Property(bool, notify=routeChanged)
+    def legacyServer(self) -> bool:
+        return self._legacy
+
     @Property(QObject, constant=True)
     def archiveGroupsModel(self) -> ArchiveGroupListModel:
         return self._archive_groups_model
@@ -540,7 +614,7 @@ class WorkspaceViewModel(QObject):
         if changed:
             self.routeChanged.emit()
         self._sync_poll_timers(immediate=True)
-        if target == "history":
+        if target == "history" and not self._live_updates_enabled:
             self.loadArchiveGroups()
 
     @Slot(str)
@@ -555,8 +629,9 @@ class WorkspaceViewModel(QObject):
             self._detail_error = ""
             self._detail_router_logs_error = ""
             self._detail_mavproxy_logs_error = ""
-            self._detail_router_logs.reset_for_new_query()
-            self._detail_mavproxy_logs.reset_for_new_query()
+            self._in_flight["detail"] = False
+            self._reset_detail_logs("")
+            self._apply_group_detail({}, None)
         self._route = "detail"
         self.routeChanged.emit()
         self._sync_poll_timers(immediate=True)
@@ -565,12 +640,28 @@ class WorkspaceViewModel(QObject):
     def openHistoryGroup(self, group_id: str, highlight_slice_id: str = "") -> None:
         if not group_id:
             return
+        if group_id in self._local_deleted_groups:
+            self.showToast("该组历史已在本机删除", "info")
+            return
+        if self._history_group_id != group_id:
+            self._history_seq += 1
+            self._history_group_meta = {}
+            self._history_loading = False
+            self._history_cursor = self._history_error = ""
+            self._raw_archive_sessions = []
+            self._archive_sessions_model.set_scope(self._history_server, group_id)
         self._history_group_id = group_id
         self._highlight_slice_id = highlight_slice_id
         self._route = "historyDetail"
         self.routeChanged.emit()
         self._sync_poll_timers(immediate=False)
         self.loadArchiveGroupDetail(group_id, highlight_slice_id)
+
+    @Slot(bool)
+    def setWindowVisible(self, visible: bool) -> None:
+        if self._window_visible != visible:
+            self._window_visible = visible
+            self._sync_poll_timers(immediate=visible)
 
     @Slot()
     def toggleLiveUpdates(self) -> None:
@@ -609,8 +700,9 @@ class WorkspaceViewModel(QObject):
         self._logs_source_filter = clean_src
         self._logs_level_filter = clean_lvl
         self._logs_query_filter = query
-        self._logs_seq += 1
+        self._in_flight["live_logs"] = False
         self._live_logs_model.reset_for_new_query()
+        self._live_logs_error = ""
         self.logsFilterChanged.emit()
         self.pollLiveLogs()
 
@@ -667,7 +759,7 @@ class WorkspaceViewModel(QObject):
         self._archive_sessions_model.set_expanded(session_id, next_state)
         if next_state:
             src = self._archive_sessions_model.get_active_source(session_id)
-            if not self._archive_sessions_model.has_entries_loaded(session_id, src):
+            if self._archive_sessions_model.needs_refresh(session_id, src):
                 self.loadSliceEntries(session_id, src, reset=False)
 
     @Slot(str, str)
@@ -675,7 +767,7 @@ class WorkspaceViewModel(QObject):
         if source not in ("router", "mavproxy"):
             return
         self._archive_sessions_model.set_active_source(session_id, source)
-        if not self._archive_sessions_model.has_entries_loaded(session_id, source):
+        if self._archive_sessions_model.needs_refresh(session_id, source):
             self.loadSliceEntries(session_id, source, reset=False)
 
     @Slot(str)
@@ -697,7 +789,10 @@ class WorkspaceViewModel(QObject):
         self._local_deleted_groups.add(gid)
         self._archive_groups_model.remove_group(gid)
         if self._route == "historyDetail" and self._history_group_id == gid:
+            self._history_seq += 1
+            self._history_loading = False
             self._archive_sessions_model.clear()
+            self._raw_archive_sessions = []
             self._history_group_meta = {}
             self._history_group_id = ""
             self._route = "history"
@@ -714,6 +809,8 @@ class WorkspaceViewModel(QObject):
             return
         self._local_deleted_sessions.add(sid)
         self._archive_sessions_model.remove_session(sid)
+        if not self._archive_sessions_model.count and self._history_cursor:
+            self.loadMoreHistorySessions()
         self.historyChanged.emit()
         self.localArchiveSessionDeleteRequested.emit(gid, sid)
 
@@ -732,7 +829,10 @@ class WorkspaceViewModel(QObject):
         session_states: dict[str, dict[str, Any]],
         deleted_group_ids: list[str] | None = None,
         deleted_session_ids: list[str] | None = None,
+        retention_seconds: int | None = None,
     ) -> None:
+        if retention_seconds:
+            self._retention_text = f"{retention_seconds / 86400:g} 天"
         self._archive_local_root = local_root
         self._archive_failed_count = failed_count
         self._archive_failed_group_id = failed_group_id
@@ -749,6 +849,12 @@ class WorkspaceViewModel(QObject):
             self._apply_filtered_archive_groups()
         if self._raw_archive_sessions:
             self._apply_filtered_archive_sessions()
+        discovered = session_states.keys() - self._known_local_sessions
+        self._known_local_sessions = set(session_states)
+        if self._window_visible and self._live_updates_enabled and discovered and (self._route == "history" or any(
+            session_states[sid].get("group_id") == self._history_group_id for sid in discovered
+        )):
+            self.refreshHistory()
         self.archiveStatusSummaryChanged.emit()
 
     def _apply_filtered_archive_groups(self) -> None:
@@ -775,12 +881,13 @@ class WorkspaceViewModel(QObject):
         self._groups_timer.stop()
         self._detail_timer.stop()
         self._logs_timer.stop()
+        self._history_timer.stop()
 
     def _sync_poll_timers(self, *, immediate: bool) -> None:
         self._stop_all_timers()
         if not self._authenticated:
             return
-        if not self._live_updates_enabled:
+        if not self._live_updates_enabled or not self._window_visible:
             return
 
         if self._route == "overview":
@@ -795,6 +902,10 @@ class WorkspaceViewModel(QObject):
             self._detail_timer.start()
             if immediate:
                 self._poll_detail_tick()
+        elif self._route in ("history", "historyDetail"):
+            self._history_timer.start()
+            if immediate:
+                self.refreshHistory()
         elif self._route == "logs":
             self._logs_timer.start()
             if immediate:
@@ -907,8 +1018,6 @@ class WorkspaceViewModel(QObject):
 
     def _poll_detail_tick(self) -> None:
         self.pollGroupDetail()
-        self._poll_detail_log("router")
-        self._poll_detail_log("mavproxy")
 
     @Slot()
     def pollGroupDetail(self) -> None:
@@ -934,14 +1043,15 @@ class WorkspaceViewModel(QObject):
                 raise
 
         def _done(result: tuple[str, Any, str | None] | None, err: Exception | None) -> None:
-            self._in_flight["detail"] = False
             if epoch != self._active_epoch or seq != self._detail_seq or gid != self._active_group_id:
                 return
+            self._in_flight["detail"] = False
             if err is not None or result is None:
                 msg = self._format_poll_error(err)
                 if msg and msg != self._detail_error:
                     self._detail_error = msg
                     self.detailChanged.emit()
+                self._poll_detail_logs()
                 return
             status, payload, etag = result
             if status == "deleted_archived":
@@ -955,13 +1065,18 @@ class WorkspaceViewModel(QObject):
             if isinstance(payload, dict):
                 self._detail_error = ""
                 self._apply_group_detail(payload, etag)
+                self._poll_detail_logs()
                 self._mark_synced()
 
         self._runner.submit(_work, _done)
 
     def _apply_group_detail(self, data: dict[str, Any], etag: str | None) -> None:
+        running = (data.get("router") or {}).get("state") == "running"
+        run = data["run_id"].strip() if running and isinstance(data.get("run_id"), str) else ""
+        if run != self._run_id or (not running and (self._detail_raw.get("router") or {}).get("state") == "running"):
+            self._reset_detail_logs(run)
         self._detail_raw = data
-        self._detail_etag = etag or f'"v{data.get("config_version", 1)}"'
+        self._detail_etag = (etag or f'"v{data.get("config_version", 1)}"') if data else ""
         self._detail_name = str(data.get("name", ""))
         lc_state = str(data.get("lifecycle_state", "configured_stopped"))
         lc_label, lc_tone = lifecycle_status_meta(lc_state)
@@ -972,8 +1087,8 @@ class WorkspaceViewModel(QObject):
         self._detail_dtu_port = int(data.get("dtu_port", 0))
         self._detail_gcs_protocol = str(data.get("gcs_protocol", "tcp"))
         self._detail_gcs_port = int(data.get("gcs_port", 0))
-        self._detail_dtu_peer = str(data["dtu_peer"]) if data.get("dtu_peer") else DASH
-        self._detail_gcs_peer = str(data["gcs_peer"]) if data.get("gcs_peer") else DASH
+        self._detail_dtu_peer = format_peer(data, "dtu")
+        self._detail_gcs_peer = format_peer(data, "gcs")
         self._detail_fc_state = str(data.get("fc_state", "offline"))
         self._detail_gcs_state = str(data.get("gcs_state", "disconnected"))
         self._detail_stale = bool(data.get("stale", False))
@@ -981,13 +1096,32 @@ class WorkspaceViewModel(QObject):
         self._detail_services = format_service_cards(data)
 
         telemetry = data.get("telemetry") if isinstance(data.get("telemetry"), dict) else None
-        self._detail_telemetry = build_telemetry_cards(telemetry, data.get("sysid"))
+        legacy = self._legacy
+        online = running and self._detail_fc_state == "online"
+        if not online:
+            telemetry = None
+        elif telemetry and legacy:
+            telemetry = dict(telemetry, tx_rate_kbps=None, loss_reliable=False)
+        elif telemetry and (not telemetry.get("rate_source") or telemetry.get("rate_source") == "loopback"):
+            telemetry = dict(telemetry, tx_rate_kbps=None)
+        rates = telemetry if telemetry and not (self._detail_stale or telemetry.get("stale") or legacy) else {}
+        self._rx_traffic = (rates.get("rx_rate_kbps") or 0) > 0
+        self._tx_traffic = (rates.get("tx_rate_kbps") or 0) > 0
+        cards = build_telemetry_cards(telemetry, data.get("sysid") if online else None)
+        if cards != self._detail_telemetry:
+            self._detail_telemetry = cards
+            self.telemetryChanged.emit()
         if telemetry and telemetry.get("observed_at"):
             stale_suffix = "（观测已过期）" if telemetry.get("stale") else ""
             self._detail_telemetry_note = f"观测于 {format_local_time(telemetry.get('observed_at'))}{stale_suffix}"
         else:
             self._detail_telemetry_note = "暂无遥测"
 
+        if legacy and data:
+            self._detail_telemetry_note += " · 旧版服务能力受限，日志无法按运行隔离"
+        elif data:
+            heartbeat = format_local_time(data.get("last_fc_heartbeat_at"))
+            self._detail_telemetry_note += f" · 最后飞控心跳 {heartbeat}"
         cmds: list[dict[str, Any]] = []
         for c in data.get("recent_gcs_commands") or []:
             st = str(c.get("status", "UNKNOWN"))
@@ -1006,99 +1140,109 @@ class WorkspaceViewModel(QObject):
         self._detail_commands = cmds
         self.detailChanged.emit()
 
-    def _poll_detail_log(self, source: str) -> None:
-        gid = self._active_group_id
-        flight_key = f"detail_{source}_logs"
-        if not self._authenticated or not gid or self._in_flight[flight_key]:
-            return
-        model = self._detail_router_logs if source == "router" else self._detail_mavproxy_logs
-        epoch = self._active_epoch
-        seq = self._detail_seq
-        cursor = model.cursor
-        self._in_flight[flight_key] = True
+    def _reset_detail_logs(self, run_id: str) -> None:
+        self._run_id = run_id
+        self._detail_router_logs_error = self._detail_mavproxy_logs_error = ""
+        for src, model in (("router", self._detail_router_logs), ("mavproxy", self._detail_mavproxy_logs)):
+            self._in_flight[f"detail_{src}_logs"] = False
+            model.reset_for_new_query()
 
-        def _work() -> dict[str, Any]:
-            return self._api.query_live_logs(
-                group_id=gid,
-                source=source,
-                cursor=cursor,
-                limit=100,
-                expected_epoch=epoch,
-            )
+    def _poll_detail_logs(self) -> None:
+        if self._route == "detail" and self._window_visible:
+            self._poll_log("router")
+            self._poll_log("mavproxy")
 
-        def _done(data: dict[str, Any] | None, err: Exception | None) -> None:
-            self._in_flight[flight_key] = False
-            if epoch != self._active_epoch or seq != self._detail_seq or gid != self._active_group_id:
-                return
-            if isinstance(err, ApiError) and err.status_code == 410 and err.code == "CURSOR_EXPIRED":
-                model.cursor = ""
-                return
-            if err is not None or not isinstance(data, dict):
-                msg = self._format_poll_error(err)
-                if msg:
-                    if source == "router" and self._detail_router_logs_error != msg:
-                        self._detail_router_logs_error = msg
-                        self.detailChanged.emit()
-                    elif source == "mavproxy" and self._detail_mavproxy_logs_error != msg:
-                        self._detail_mavproxy_logs_error = msg
-                        self.detailChanged.emit()
-                return
-            if source == "router" and self._detail_router_logs_error:
-                self._detail_router_logs_error = ""
-                self.detailChanged.emit()
-            elif source == "mavproxy" and self._detail_mavproxy_logs_error:
-                self._detail_mavproxy_logs_error = ""
-                self.detailChanged.emit()
-            if data.get("next_cursor") is not None:
-                model.cursor = str(data["next_cursor"])
-            model.append_entries(list(data.get("items") or []), self._group_name_map)
+    def _log_scope(self, source: str) -> tuple[str, str, str]:
+        return (self._active_group_id, self._run_id, source) if source else ("", "", "")
 
-        self._runner.submit(_work, _done)
+    def _clear_log(self, source: str) -> None:
+        self._floors[self._log_scope(source)] = None
+        self._in_flight[f"detail_{source}_logs" if source else "live_logs"] = False
+        self._poll_log(source, explicit=True)
 
     @Slot()
     def pollLiveLogs(self) -> None:
-        if not self._authenticated or self._in_flight["live_logs"]:
+        self._poll_log("")
+
+    def _poll_log(self, source: str, *, explicit: bool = False) -> None:
+        key = f"detail_{source}_logs" if source else "live_logs"
+        if not self._authenticated or self._in_flight[key] or not (explicit or self._live_updates_enabled):
             return
-        epoch = self._active_epoch
-        seq = self._logs_seq
-        gid = self._logs_group_filter
-        src = self._logs_source_filter
-        lvl = self._logs_level_filter
-        q = self._logs_query_filter
-        cursor = self._live_logs_model.cursor
-        self._in_flight["live_logs"] = True
+        scope = self._log_scope(source)
+        gid, run_id, _ = scope
+        if source:
+            if not gid or (self._detail_raw.get("router") or {}).get("state") != "running":
+                return
+            if not run_id and not self._legacy:
+                return  # New server has not confirmed a run yet.
+            model = self._detail_router_logs if source == "router" else self._detail_mavproxy_logs
+            filters = dict(group_id=gid, run_id=run_id, source=source)
+        else:
+            model = self._live_logs_model
+            filters = dict(group_id=self._logs_group_filter, source=self._logs_source_filter,
+                           level=self._logs_level_filter, q=self._logs_query_filter)
+        epoch, generation = self._active_epoch, model.generation
+        floor = self._floors.get(scope, "")
+        clearing = floor is None
+        cursor = "" if clearing else model.cursor or floor
+        mode = "tail" if clearing else ("" if model.cursor else "latest")
+        legacy = self._legacy
+        self._in_flight[key] = True
 
-        def _work() -> dict[str, Any]:
-            return self._api.query_live_logs(
-                group_id=gid,
-                source=src,
-                level=lvl,
-                q=q,
-                cursor=cursor,
-                limit=100,
-                expected_epoch=epoch,
+        def _work():
+            if legacy and clearing:
+                raise ValueError("旧版服务不支持清屏边界，请升级服务")
+            data = self._api.query_live_logs(
+                **filters, cursor=cursor, mode="" if legacy else mode, limit=100, expected_epoch=epoch,
             )
+            # Skip the backlog on the worker thread, anchored strictly after the last displayed cursor.
+            if not legacy and not mode and data.get("has_more"):
+                latest = self._api.query_live_logs(
+                    **filters, cursor=cursor, mode="latest", limit=100, expected_epoch=epoch,
+                )
+                return latest, True
+            return data, False
 
-        def _done(data: dict[str, Any] | None, err: Exception | None) -> None:
-            self._in_flight["live_logs"] = False
-            if epoch != self._active_epoch or seq != self._logs_seq:
+        def set_error(message: str) -> None:
+            attr = f"_{key}_error"
+            if message != getattr(self, attr):
+                setattr(self, attr, message)
+                (self.detailChanged if source else self.logsFilterChanged).emit()
+
+        def _done(result, err: Exception | None) -> None:
+            if epoch != self._active_epoch or generation != model.generation:
                 return
-            if isinstance(err, ApiError) and err.status_code == 410 and err.code == "CURSOR_EXPIRED":
-                self._live_logs_model.cursor = ""
-                self.showToast("实时日志游标已过期，已重置为最新窗口", "warn")
+            self._in_flight[key] = False
+            if isinstance(err, ApiError) and err.status_code == 410 and not clearing:
+                model.cursor = ""
+                if scope in self._floors:
+                    self._floors[scope] = None
+                    set_error("游标过期，正在同步清屏边界")
+                self.showToast("游标已过期，已跳过过期区间", "warn")
                 return
-            if err is not None or not isinstance(data, dict):
+            if err or not result:
                 msg = self._format_poll_error(err)
-                if msg and self._live_logs_error != msg:
-                    self._live_logs_error = msg
-                    self.logsFilterChanged.emit()
+                set_error(f"清屏同步待重试 · {msg}" if clearing else msg)
                 return
-            if self._live_logs_error:
-                self._live_logs_error = ""
-                self.logsFilterChanged.emit()
-            if data.get("next_cursor") is not None:
-                self._live_logs_model.cursor = str(data["next_cursor"])
-            self._live_logs_model.append_entries(list(data.get("items") or []), self._group_name_map)
+            data, skipped = result
+            next_cursor = str(data.get("next_cursor") or "")
+            if clearing:
+                if not next_cursor or data.get("items"):
+                    set_error("清屏同步待重试 · 服务未确认日志末尾")
+                    return
+                self._floors[scope] = next_cursor
+            else:
+                items = list(data.get("items") or [])
+                if source:
+                    items = [item for item in items if item.get("group_id", gid if legacy else None) == gid
+                             and item.get("source", source if legacy else None) == source
+                             and (legacy or item.get("run_id") == run_id)]
+                if skipped:
+                    self.showToast("日志积压，已跳过上次读取至最近 100 条之间的记录", "warn")
+                model.append_entries(items, self._group_name_map)
+            if next_cursor:
+                model.cursor = next_cursor
+            set_error("")
             self._mark_synced()
 
         self._runner.submit(_work, _done)
@@ -1115,41 +1259,83 @@ class WorkspaceViewModel(QObject):
     # ---- History metadata + lazy /entries pagination ----
 
     @Slot()
+    def refreshHistory(self) -> None:
+        if self._route == "history":
+            self.loadArchiveGroups()
+        elif self._route == "historyDetail":
+            self.loadArchiveGroupDetail(self._history_group_id)
+
+    @Slot()
     def loadArchiveGroups(self) -> None:
-        if not self._authenticated:
+        if not self._authenticated or self._history_groups_loading:
             return
         epoch = self._active_epoch
+        self._history_groups_loading = True
 
-        def _work() -> dict[str, Any]:
-            return self._api.list_archive_groups(include_deleted=True, expected_epoch=epoch)
-
-        def _done(data: dict[str, Any] | None, err: Exception | None) -> None:
-            if epoch != self._active_epoch or err is not None or not isinstance(data, dict):
+        def _done(data, err) -> None:
+            if epoch != self._active_epoch:
                 return
-            self._raw_archive_groups = list(data.get("items") or [])
-            self._apply_filtered_archive_groups()
+            self._history_groups_loading = False
+            if self._route != "history":
+                return
+            self._history_error = self._format_poll_error(err)
+            if data:
+                self._raw_archive_groups = list(data.get("items") or [])
+                self._apply_filtered_archive_groups()
             self.historyChanged.emit()
 
-        self._runner.submit(_work, _done)
+        self._runner.submit(lambda: self._api.list_archive_groups(include_deleted=True, expected_epoch=epoch), _done)
 
-    def loadArchiveGroupDetail(self, group_id: str, highlight_slice_id: str = "") -> None:
-        if not self._authenticated or not group_id:
+    @Slot()
+    def loadMoreHistorySessions(self) -> None:
+        if self._history_cursor:
+            self.loadArchiveGroupDetail(self._history_group_id, append=True)
+
+    def loadArchiveGroupDetail(self, group_id: str, highlight_slice_id: str = "", *, append: bool = False) -> None:
+        if not self._authenticated or not group_id or self._history_loading or group_id in self._local_deleted_groups:
             return
         epoch = self._active_epoch
         self._history_seq += 1
         seq = self._history_seq
+        self._history_loading = True
+        self.historyChanged.emit()
+        start = self._history_cursor if append else ""
+        hidden = self._local_deleted_sessions.copy()
+        # Reconcile the visible prefix only. A new head must not displace an
+        # expanded older session, even across equal timestamps.
+        target = 1 if append else max(1, self._archive_sessions_model.count)
+        pinned = set() if append else {
+            row["session_id"] for row in self._raw_archive_sessions
+            if row["session_id"] not in hidden and self._archive_sessions_model.is_expanded(row["session_id"])
+        }
+        highlight = highlight_slice_id if highlight_slice_id not in hidden else ""
 
-        def _work() -> tuple[dict[str, Any], dict[str, Any]]:
+        def _work():
             meta = self._api.get_archive_group(group_id, expected_epoch=epoch)
-            sessions = self._api.list_archive_group_sessions(group_id, limit=30, expected_epoch=epoch)
-            return meta, sessions
+            cursor = start
+            visited: set[str] = set()
+            rows = {}
+            while True:
+                if cursor in visited:
+                    raise ValueError("历史会话游标未前进")
+                visited.add(cursor)
+                page = self._api.list_archive_group_sessions(group_id, cursor=cursor, limit=30, expected_epoch=epoch)
+                for row in page.get("items") or []:
+                    if row["session_id"] not in hidden and row.get("group_id", group_id) == group_id:
+                        rows[row["session_id"]] = row
+                cursor = str(page.get("next_cursor") or "") if page.get("has_more") else ""
+                if not cursor or (len(rows) >= target and pinned.issubset(rows) and (not highlight or highlight in rows)):
+                    return meta, rows, cursor
 
-        def _done(res: tuple[dict[str, Any], dict[str, Any]] | None, err: Exception | None) -> None:
-            if epoch != self._active_epoch or seq != self._history_seq:
+        def _done(res, err) -> None:
+            if epoch != self._active_epoch or seq != self._history_seq or group_id != self._history_group_id:
                 return
+            self._history_loading = False
+            self._history_error = self._format_poll_error(err)
             if err is not None or res is None:
+                self.historyChanged.emit()
                 return
-            meta, sessions = res
+            meta, sessions, self._history_cursor = res
             self._history_group_meta = {
                 "groupId": str(meta.get("group_id", group_id)),
                 "nameSnapshot": str(meta.get("name_snapshot", group_id)),
@@ -1161,49 +1347,72 @@ class WorkspaceViewModel(QObject):
                 "sealedCount": int(meta.get("sealed_session_count", 0)),
                 "activeCount": int(meta.get("active_session_count", 0)),
             }
-            self._raw_archive_sessions = list(sessions.get("items") or [])
+            previous = {s["session_id"]: s for s in self._raw_archive_sessions} if append else {}
+            self._raw_archive_sessions = list((previous | sessions).values())
             self._apply_filtered_archive_sessions()
-            if highlight_slice_id and highlight_slice_id not in self._local_deleted_sessions:
-                self._archive_sessions_model.set_expanded(highlight_slice_id, True)
-                src = self._archive_sessions_model.get_active_source(highlight_slice_id)
-                if not self._archive_sessions_model.has_entries_loaded(highlight_slice_id, src):
-                    self.loadSliceEntries(highlight_slice_id, src, reset=False)
+            model = self._archive_sessions_model
+            if highlight and highlight in sessions and highlight not in self._local_deleted_sessions:
+                model.set_expanded(highlight, True)
+            if self._route == "historyDetail":
+                for row in self._raw_archive_sessions:
+                    sid = row["session_id"]
+                    source = model.get_active_source(sid)
+                    if model.is_expanded(sid) and model.needs_refresh(sid, source):
+                        self.loadSliceEntries(sid, source)
+                if not model.count and self._history_cursor:
+                    self.loadMoreHistorySessions()
             self.historyChanged.emit()
 
         self._runner.submit(_work, _done)
 
     def loadSliceEntries(self, session_id: str, source: str, *, reset: bool = False) -> None:
-        if not self._authenticated or not session_id:
+        if not self._authenticated or not session_id or session_id in self._local_deleted_sessions:
             return
-        epoch = self._active_epoch
-        cursor = "" if reset else self._archive_sessions_model.get_entries_cursor(session_id, source)
-        self._archive_sessions_model.set_entries_loading(session_id, source, True)
+        epoch, group = self._active_epoch, self._history_group_id
+        model = self._archive_sessions_model
+        state = model.entries_state(session_id, source)
+        if state.get("loading"):
+            return
+        generation = state.get("generation", 0)
+        cursor = "" if reset else model.get_entries_cursor(session_id, source)
+        target = state.get("reload_count", 0)
+        model.set_entries_loading(session_id, source, True)
 
-        def _work() -> dict[str, Any]:
-            return self._api.get_archive_session_entries(
-                session_id,
-                source=source,
-                cursor=cursor,
-                limit=200,
-                expected_epoch=epoch,
-            )
+        def _work():
+            current = cursor
+            items = []
+            visited = set()
+            while True:
+                if current in visited:
+                    raise ValueError("日志正文游标未前进")
+                visited.add(current)
+                page = self._api.get_archive_session_entries(
+                    session_id, source=source, cursor=current, limit=200, expected_epoch=epoch,
+                )
+                items.extend(page.get("items") or [])
+                current = page.get("next_cursor")
+                if not page.get("has_more") or not current or len(items) >= target:
+                    return dict(page, items=items)
 
-        def _done(data: dict[str, Any] | None, err: Exception | None) -> None:
-            if epoch != self._active_epoch:
+        def _done(data, err) -> None:
+            if (epoch != self._active_epoch or group != self._history_group_id
+                    or session_id in self._local_deleted_sessions
+                    or state is not model.entries_state(session_id, source)
+                    or generation != state.get("generation", 0)):
                 return
             if err is not None or not isinstance(data, dict):
-                self._archive_sessions_model.set_entries_loading(session_id, source, False)
-                if isinstance(err, ApiError) and err.status_code == 410:
-                    self.showToast("该云端归档切片已超过 14 天保留期", "warn")
+                expired = isinstance(err, ApiError) and err.status_code == 410
+                msg = "该云端归档已过期" if expired else self._format_poll_error(err)
+                model.entries_failed(session_id, source, msg)
                 return
-            self._archive_sessions_model.append_entries_page(
-                session_id,
-                source,
-                list(data.get("items") or []),
+            model.append_entries_page(
+                session_id, source, list(data.get("items") or []),
                 next_cursor=data.get("next_cursor"),
                 has_more=bool(data.get("has_more", False)),
                 source_availability=str(data.get("source_availability", "available")),
                 missing_reason=data.get("missing_reason"),
+                reset=reset or "reload_count" in state,
+                has_gaps=bool(data.get("gaps")),
             )
 
         self._runner.submit(_work, _done)

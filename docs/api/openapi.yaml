@@ -1,16 +1,16 @@
 openapi: 3.1.0
 info:
   title: FlightLink ECS Backend API
-  version: 1.0.0
+  version: 1.2.0
   description: |
-    FlightLink ECS 1.0 控制面、实时观测与会话归档接口契约（`/api/v1`）。
+    FlightLink ECS 1.2.0 控制面、实时观测与会话归档接口契约（`/api/v1`）。
 
     ## 核心设计约束
     - **职责隔离**：`flightlink-api` 不持有 `systemd` 或阿里云安全组写权限；服务启动、健康检查及任何 `GET` 请求绝不触发监听启动、日志采集或云端写同步。
     - **异步写操作**：创建、修改、删除及动作接口均返回 `202 Accepted`（已受理，非已成功），通过 `GET /api/v1/operations/{operation_id}` 追踪步骤与最终结果。
     - **身份与幂等**：所有 ID 均为不透明字符串；所有时间戳采用 UTC RFC 3339 格式（以 `Z` 结尾）；写接口支持 `Idempotency-Key`（同键不同载荷返回 `409 IDEMPOTENCY_CONFLICT`）与乐观并发版本检查（`If-Match` 或 `expected_config_version`，不匹配返回 `412 CONFIG_VERSION_MISMATCH`）。
     - **遥测真实性**：12 项遥测指标无可靠来源时一律返回 `null`，不伪造默认值；地面站指令为只读观测。
-    - **归档独立与默认自动保存**：删除端口组完成后，`GET /api/v1/groups/{group_id}` 返回 `404`，而 `GET /api/v1/archive/groups/{group_id}` 仍返回 `200`（须鉴权）。`GET /api/v1/archive/changes` 仅返回**已封存**切片的元数据（不含文件正文）；文件经 `GET /api/v1/archive/sessions/{session_id}/files/{file_id}` 鉴权读取。本地保存状态由客户端根据实际写盘与 SHA-256 校验结果维护，ECS 绝不以 HTTP 200 推断“已保存到本地”。
+    - **归档独立与默认自动保存**：归档切片按**开启 Router → 关闭/重启/重配/删除/异常退出 Router** 为一次完整留存周期（运行期间飞控断连重连不切碎切片），ECS 云端默认留存 **14×24h** 到期自动清理且保持只读（不提供云端删除归档接口，客户端删除仅在本地生效）。删除端口组完成后，`GET /api/v1/groups/{group_id}` 返回 `404`，而 `GET /api/v1/archive/groups/{group_id}` 仍返回 `200`（须鉴权）。`GET /api/v1/archive/changes` 仅返回**已封存**切片的元数据（不含文件正文）；文件经 `GET /api/v1/archive/sessions/{session_id}/files/{file_id}` 鉴权读取。本地保存状态由客户端根据实际写盘与 SHA-256 校验结果维护，ECS 绝不以 HTTP 200 推断“已保存到本地”。
 
 servers:
   - url: https://{host}/api/v1
@@ -492,6 +492,14 @@ paths:
       summary: 按组、来源、级别、关键词与游标读取实时日志
       description: "无新日志时返回 `items: []` 的空页。清屏与暂停滚动均为客户端本地行为。"
       parameters:
+        - name: mode
+          in: query
+          description: Latest returns an ascending tail window after cursor. Tail returns only the snapshot tip.
+          schema: {type: string, enum: [incremental, latest, tail], default: incremental}
+        - name: run_id
+          in: query
+          description: Exact Router run. Existing legacy events without run_id are excluded.
+          schema: {type: string}
         - name: group_id
           in: query
           description: 端口组 ID；省略时返回全部活动组日志
@@ -790,7 +798,7 @@ paths:
         桌面端默认自动保存与失败后「重新下载日志」共用此接口按文件粒度拉取 `router`、`mavproxy` 或 `metadata`。
         - 服务端返回文件字节流及 `X-Content-SHA256`、`Content-Length`、`X-Archive-Expires-At`。
         - **服务端绝不以 HTTP 200 推断客户端已保存到本地**；保存状态仅由客户端在临时文件校验通过并原子改名后于本地维护。
-        - 若云端已超过 7×24h 保留期，返回 `410 ARCHIVE_EXPIRED`（客户端应报告过期，不得循环重试）。
+        - 若云端已超过 14×24h 保留期，返回 `410 ARCHIVE_EXPIRED`（客户端应报告过期，不得循环重试）。
         - 若云端本身缺少该路日志，清单中已标记 `missing_on_server`，直接访问返回 `404 ARCHIVE_SOURCE_MISSING`。
       parameters:
         - $ref: "#/components/parameters/SessionIdParam"
@@ -1045,7 +1053,7 @@ components:
                   details: []
                   request_id: req_01JABC006
     Gone:
-      description: 归档切片已超过 7×24h 保留期，或增量同步游标已失效需要重新对账
+      description: 归档切片已超过 14×24h 保留期，或增量同步游标已失效需要重新对账
       content:
         application/json:
           schema:
@@ -1056,7 +1064,7 @@ components:
               value:
                 error:
                   code: ARCHIVE_EXPIRED
-                  message: Archive session has exceeded the 7-day cloud retention window and is no longer available.
+                  message: Archive session has exceeded the 14-day cloud retention window and is no longer available.
                   retryable: false
                   details:
                     - field: session_id
@@ -1443,6 +1451,14 @@ components:
         - observed_at
         - stale
       properties:
+        run_id:
+          type: ["string", "null"]
+        last_fc_heartbeat_at:
+          type: ["string", "null"]
+        dtu_peer_status:
+          type: ["string", "null"]
+        gcs_peer_status:
+          type: ["string", "null"]
         group_id:
           type: string
         name:
@@ -1539,6 +1555,14 @@ components:
         - observed_at
         - stale
       properties:
+        rate_source:
+          type: ["string", "null"]
+        rate_observed_at:
+          type: ["string", "null"]
+        rate_window_seconds:
+          type: ["number", "null"]
+        loss_reliable:
+          type: ["boolean", "null"]
         flight_mode:
           type: ["string", "null"]
         armed:
@@ -1560,8 +1584,10 @@ components:
         ground_speed_mps:
           type: ["number", "null"]
         rx_rate_kbps:
+          description: DTU to ECS decimal kb/s. See rate_source for counter vs loopback estimate.
           type: ["number", "null"]
         tx_rate_kbps:
+          description: ECS to GCS decimal kb/s. Null when independent measurement unavailable.
           type: ["number", "null"]
         packets_lost:
           type: ["integer", "null"]
@@ -1818,6 +1844,8 @@ components:
       type: object
       required: [event_id, group_id, source, level, ts, text]
       properties:
+        run_id:
+          type: ["string", "null"]
         event_id:
           type: string
         group_id:
@@ -1866,6 +1894,9 @@ components:
     SessionCloseReason:
       type: string
       enum:
+        - router_stopped
+        - router_restarted
+        - router_crashed
         - fc_heartbeat_timeout
         - admin_group_deleted
         - admin_group_stopped
@@ -1933,6 +1964,8 @@ components:
         - has_missing_sources
         - files
       properties:
+        last_log_at:
+          type: ["string", "null"]
         ecs_instance_id:
           type: string
         session_id:
@@ -2167,7 +2200,7 @@ components:
           type: string
         retention_seconds:
           type: integer
-          example: 604800
+          example: 1209600
         oldest_available_sealed_at:
           type: ["string", "null"]
           format: date-time

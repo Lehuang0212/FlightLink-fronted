@@ -320,7 +320,7 @@ Flickable {
         Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: 120
-            visible: Boolean(root.workspaceVm && root.workspaceVm.overviewGroupsModel.count === 0)
+            visible: Boolean(root.workspaceVm && root.workspaceVm.overviewGroupsModel && root.workspaceVm.overviewGroupsModel.count === 0)
             radius: Theme.radiusPanel
             color: Theme.surface
             border.width: 1

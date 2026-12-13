@@ -76,6 +76,13 @@ Flickable {
                 tone: "warn"
             }
 
+            AppButton {
+                text: qsTr("历史日志")
+                compact: true
+                variant: "secondary"
+                onClicked: if (root.workspaceVm) root.workspaceVm.openHistoryGroup(root.workspaceVm.activeGroupId, "")
+            }
+
             // Admin-only write action controls (hidden for viewer)
             RowLayout {
                 visible: Boolean(root.sessionVm && root.sessionVm.isAdmin)
@@ -156,6 +163,8 @@ Flickable {
                 routerStatusText: root.routerServiceItem ? String(root.routerServiceItem.stateLabel || "") : ""
                 gcsConnected: Boolean(root.workspaceVm && root.workspaceVm.detailGcsState === "connected")
                 liveActive: Boolean(root.workspaceVm && root.workspaceVm.liveUpdatesEnabled)
+                rxTraffic: Boolean(root.workspaceVm && root.workspaceVm.detailRxTraffic)
+                txTraffic: Boolean(root.workspaceVm && root.workspaceVm.detailTxTraffic)
             }
         }
 
@@ -317,11 +326,12 @@ Flickable {
                     rowSpacing: root.compact ? 8 : 10
 
                     Repeater {
-                        model: root.workspaceVm ? root.workspaceVm.detailTelemetryCards : []
+                        model: 12
 
                         delegate: Rectangle {
                             id: tCard
-                            required property var modelData
+                            required property int index
+                            readonly property var modelData: root.workspaceVm ? root.workspaceVm.detailTelemetryCards[index] || ({}) : ({})
                             objectName: "telemetryCard_" + tCard.modelData.key
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0

@@ -1,16 +1,16 @@
-; Inno Setup 6 script for FlightLink Desktop V1.1 (Windows x64)
+; Inno Setup 6 script for FlightLink Desktop V1.2.0 (Windows x64)
 ; Builds a single-file user-level Windows installer with Desktop/Start Menu shortcuts and clean uninstaller.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.2.0"
 #endif
 
 #ifndef MyReleaseTag
-  #define MyReleaseTag "FlightLinkDesktop-v1.1"
+  #define MyReleaseTag "FlightLinkDesktop-v1.2.0"
 #endif
 
 #define MyAppName "FlightLink Desktop"
-#define MyAppDisplayName "FlightLink Desktop V1.1"
+#define MyAppDisplayName "FlightLink Desktop V1.2.0"
 #define MyAppPublisher "FlightLink"
 #define MyAppExeName "FlightLinkDesktop.exe"
 

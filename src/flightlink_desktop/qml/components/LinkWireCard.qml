@@ -18,7 +18,51 @@ Item {
 
     implicitHeight: 68
 
-    readonly property bool animateFlow: root.visible && root.liveActive && !Theme.reducedMotion && root.routerRunning && root.fcOnline
+    property bool rxTraffic: false
+    property bool txTraffic: false
+    readonly property bool leftConnected: routerRunning && fcOnline
+    readonly property bool rightConnected: routerRunning && gcsConnected
+    readonly property bool canAnimate: visible && liveActive && !Theme.reducedMotion
+        && Boolean(Window.window && Window.window.visible && Window.window.visibility !== Window.Minimized)
+    readonly property bool leftFlow: canAnimate && leftConnected && rxTraffic
+    readonly property bool rightFlow: canAnimate && rightConnected && fcOnline && txTraffic
+
+    component Segment: Item {
+        id: segment
+        required property bool connected
+        required property bool flowing
+        clip: true
+        height: parent.height
+        Rectangle {
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width
+            height: 2
+            color: segment.connected ? Theme.primary : Theme.outline
+            opacity: segment.connected ? 0.9 : 0.65
+        }
+        Rectangle {
+            id: dot
+            visible: segment.flowing
+            width: 28
+            height: 4
+            radius: 2
+            anchors.verticalCenter: parent.verticalCenter
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+                GradientStop { position: 0.0; color: Theme.flowStart }
+                GradientStop { position: 0.5; color: Theme.flowMiddle }
+                GradientStop { position: 1.0; color: Theme.flowEnd }
+            }
+            XAnimator {
+                target: dot
+                from: -dot.width
+                to: segment.width
+                duration: Theme.durationFlow
+                loops: Animation.Infinite
+                running: segment.flowing
+            }
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -64,51 +108,17 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: 10
 
-            // Left segment: DTU <-> Router
-            Rectangle {
+            Segment {
                 anchors.left: parent.left
                 anchors.right: parent.horizontalCenter
-                anchors.verticalCenter: parent.verticalCenter
-                height: 2
-                radius: 1
-                color: (root.routerRunning && root.fcOnline) ? Theme.primary : Theme.outline
-                opacity: (root.routerRunning && root.fcOnline) ? 0.9 : (root.routerRunning ? 0.65 : 0.4)
+                connected: root.leftConnected
+                flowing: root.leftFlow
             }
-
-            // Right segment: Router <-> GCS
-            Rectangle {
+            Segment {
                 anchors.left: parent.horizontalCenter
                 anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                height: 2
-                radius: 1
-                color: (root.routerRunning && root.gcsConnected) ? Theme.primary : Theme.outline
-                opacity: (root.routerRunning && root.gcsConnected) ? 0.9 : (root.routerRunning ? 0.65 : 0.4)
-            }
-
-            // Animated flow pulse strictly confined within the wire track
-            Rectangle {
-                id: pulseDot
-                visible: root.animateFlow
-                width: 28
-                height: 4
-                radius: 2
-                y: (wireTrack.height - height) / 2
-                gradient: Gradient {
-                    orientation: Gradient.Horizontal
-                    GradientStop { position: 0.0; color: Theme.flowStart }
-                    GradientStop { position: 0.5; color: Theme.flowMiddle }
-                    GradientStop { position: 1.0; color: Theme.flowEnd }
-                }
-
-                XAnimator {
-                    target: pulseDot
-                    from: 0
-                    to: Math.max(0, wireTrack.width - pulseDot.width)
-                    duration: Theme.durationFlow
-                    loops: Animation.Infinite
-                    running: root.animateFlow
-                }
+                connected: root.rightConnected
+                flowing: root.rightFlow
             }
 
             // Three endpoint dots: DTU, Router, GCS

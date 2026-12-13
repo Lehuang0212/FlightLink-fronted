@@ -1,9 +1,16 @@
-# FlightLink 1.0 前端与 Python 桌面端集成指南
+# FlightLink 1.2.0 前端与 Python 桌面端集成指南
 
 > 对应契约文件：[api/openapi.yaml](api/openapi.yaml)
-> 适用对象：FlightLink Web 控制台、未来 Python 桌面端（PySide6 / QML）及本地自动归档同步模块（参考实现：[examples/python_archive_sync.py](examples/python_archive_sync.py)）。
+> 适用对象：FlightLink Web 控制台、Python 桌面端（PySide6 / QML）及本地自动归档同步模块（参考实现：[examples/python_archive_sync.py](examples/python_archive_sync.py)）。
 
 ---
+
+## 1.2.0 联调补充
+
+- 以健康接口的版本识别旧服务。组详情在 Router 运行且 run_id 有效时按组、运行、来源同时过滤。当前 run_id 对应归档 session_id。
+- 首屏使用 GET /logs?mode=latest&limit=100。清屏用 mode=tail 取得空页和独占游标，增量沿 next_cursor 向后读取。旧服务不支持清屏确认。
+- 仅有效心跳可维持飞控在线。遥测 loss_reliable 为 false 时隐藏百分比。速率为十进制 kb/s，桌面除以 8 显示 KB/s。loopback 表示旁路，conntrack_udp 为估算，ss_tcp 为 TCP 计数。
+- 会话按开始时间和编号降序排列。透传 next_cursor，避免在客户端拆解。active、sealing 和 sealed 互相区分，结合 last_log_at、has_gaps 和文件摘要决定正文刷新。
 
 ## 1. 全局约定与安全边界
 
@@ -82,15 +89,15 @@
 
 ## 5. 实时日志页（`#/logs`）
 
-- 调用：`GET /api/v1/logs?group_id=&source=all&level=all&q=&cursor=&limit=100`（`1–2s`）。
+- 首屏调用 `GET /api/v1/logs?mode=latest&limit=100`，按返回顺序追加。后续每 1–2 秒使用 `cursor` 增量读取。详情带上 `group_id`、`run_id` 和 `source`。
 - 无新日志返回 `items: []` 与原 `next_cursor`。
 - **清屏**与**暂停滚动**均为客户端本地行为，不请求后端写接口。
-- 收到 `410 CURSOR_EXPIRED` 时重置 `cursor=""` 并提示已跳过早期实时缓冲。
+- 清屏通过 `mode=tail` 读取服务端边界，确认前拒绝追加。切换筛选后用 `mode=latest` 加清屏游标查询。收到 `410 CURSOR_EXPIRED` 时提示跳过区间，已清屏的页面重新确认末尾，其余页面重取最新窗口。
 - `GET /api/v1/logs/export` 仅作 CLI/排障显式导出，不作为桌面端常规 UI 按钮。
 
 ---
 
-## 6. 历史归档与未来 Python 桌面端默认自动保存
+## 6. 历史归档与 Python 桌面端默认自动保存
 
 ### 6.1 历史页面浏览（只读元数据 + 展开分页正文）
 - 列表：`GET /api/v1/archive/groups?include_deleted=true`（支持活动空态组与已删组，带 `name_snapshot` 与端口快照，不返回正文）。
@@ -98,7 +105,7 @@
 - 展开正文：`GET /api/v1/archive/sessions/{session_id}/entries?source=router|mavproxy&cursor=&limit=200`。
 
 ### 6.2 桌面端默认自动保存与非阻塞增量同步（核心契约）
-1. **无常规下载交互**：未来 Python 桌面端默认自动保存每个已封存飞控会话，分别保存 **Router systemd 日志（`router.log`）**、**MAVProxy 会话日志（`mavproxy.log`）**和**切片元数据（`metadata.json`）**。正常流程**无下载开关、无导出按钮、无保存对话框、无来源选择**。
+1. **无常规下载交互**：Python 桌面端默认自动保存每个已封存 Router 运行会话，分别保存 **Router systemd 日志（`router.log`）**、**MAVProxy 会话日志（`mavproxy.log`）**和**切片元数据（`metadata.json`）**。正常流程**无下载开关、无导出按钮、无保存对话框、无来源选择**。
 2. **本地路径由客户端解析**：Windows 默认保存至系统“文档”目录下的 `FlightLink/Logs`（客户端调用系统 API 解析，不由 ECS 下发）；其他 OS 按本地规范解析。建议子目录：`<LocalLogsRoot>/<ecs_instance_id>/<group_id>/<session_id>/`。
 3. **只查增量元数据清单 + 持久化任务后再推进游标**：
    - 轮询 `GET /api/v1/archive/changes?cursor=<saved_cursor>&limit=50`（建议 `10–30s`）。
@@ -115,10 +122,10 @@
      - 网络异常 → 提示网络恢复后点击「重新下载日志」
      - 磁盘权限不足（`PermissionError`/`EACCES`）→ 提示检查目录写权限
      - 磁盘空间不足（`ENOSPC`）→ 提示清理磁盘空间
-     - 云端已过期（`410 ARCHIVE_EXPIRED`）→ 提示云端超过 7 天保留期，**停止重试，不循环请求**
-6. **删组与 7 天留存**：
+     - 云端已过期（`410 ARCHIVE_EXPIRED`）→ 提示云端超过 14 天保留期，**停止重试，不循环请求**
+6. **删组与 14 天留存**：
    - 删组后未到期切片仍可通过 `/archive/changes` 与 `/archive/sessions/{session_id}/files/{file_id}` 正常保存或手动补下载。
-   - 云端 7×24h 到期清理绝不删除客户端本地副本。
+   - 云端 默认 14×24h 到期清理绝不删除客户端本地副本。
    - 客户端离线超过保留期导致 `GET /archive/changes` 返回 `410 CURSOR_EXPIRED` 时，记录留存窗缺口提示“可能缺失早期切片”，随后以 `cursor=""` 重新对账（自动跳过本地已校验文件）。
 7. **CLI / 兼容下载接口**：
    - `GET /api/v1/archive/sessions/{session_id}/download?source=router|mavproxy|metadata|all` 仅保留供 CLI（`flightlink history export`）或兼容用途，不作为桌面端常规按钮。

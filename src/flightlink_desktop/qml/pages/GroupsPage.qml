@@ -264,7 +264,7 @@ Item {
                 Text {
                     Layout.alignment: Qt.AlignHCenter
                     Layout.margins: 32
-                    visible: Boolean(root.workspaceVm && root.workspaceVm.groupListModel.count === 0)
+                    visible: Boolean(root.workspaceVm && root.workspaceVm.groupListModel && root.workspaceVm.groupListModel.count === 0)
                     text: qsTr("当前筛选条件下没有端口组。")
                     font.family: Theme.fontSans
                     font.pixelSize: Theme.fontBody

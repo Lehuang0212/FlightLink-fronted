@@ -39,7 +39,7 @@ Item {
 
         Label {
             objectName: "headlineLabel"
-            text: qsTr("FlightLink Desktop 1.0")
+            text: qsTr("FlightLink Desktop V%1").arg(Qt.application.version)
             font.pixelSize: 22
             color: "#1F1F1F"
         }

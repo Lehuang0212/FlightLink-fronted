@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from release_version import checked_version
+
 ROOT = Path(__file__).resolve().parents[1]
 DIST_BUNDLE = ROOT / "dist" / "FlightLinkDesktop"
 RELEASE_DIR = ROOT / "dist" / "release"
@@ -38,8 +40,10 @@ def sha256_file(path: Path) -> str:
 
 
 def main() -> int:
-    tag = sys.argv[1] if len(sys.argv) > 1 else "FlightLinkDesktop-v1.1"
-    version = sys.argv[2] if len(sys.argv) > 2 else "1.1.0"
+    version = checked_version(ROOT)
+    tag = sys.argv[1] if len(sys.argv) > 1 else f"FlightLinkDesktop-v{version}"
+    if len(sys.argv) > 2 and sys.argv[2] != version:
+        raise ValueError(f"Installer version must match project version {version}")
 
     if not (DIST_BUNDLE / "FlightLinkDesktop.exe").is_file():
         raise FileNotFoundError(

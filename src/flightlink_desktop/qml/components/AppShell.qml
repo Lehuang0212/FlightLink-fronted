@@ -645,7 +645,7 @@ Item {
                 }
 
                 Text {
-                    text: qsTr("v1.1.0")
+                    text: (root.workspaceVm && root.workspaceVm.legacyServer ? qsTr("旧版服务能力受限 · ") : "") + "v" + Qt.application.version
                     font.family: Theme.fontMono
                     font.pixelSize: Theme.fontXs
                     color: Theme.text3

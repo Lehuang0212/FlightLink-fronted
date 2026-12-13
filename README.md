@@ -1,8 +1,8 @@
-# FlightLink Desktop 1.0 (Windows x64)
+# FlightLink Desktop 1.2.0 (Windows x64)
 
-FlightLink 1.0 面向运维与飞控观测场景的 **Windows 原生桌面客户端**，用于连接并管理部署在阿里云 ECS 上的 FlightLink 1.0 服务端（MAVLink 转发通道、安全组规则与会话归档日志）。
+FlightLink 1.2.0 面向运维与飞控观测场景的 **Windows 原生桌面客户端**，用于连接并管理部署在阿里云 ECS 上的 FlightLink 1.2.0 服务端（MAVLink 转发通道、安全组规则与会话归档日志）。
 
-> 旧版 v0.1 Web 前端保留在 `old-version-0.1` 分支；本 `main` 分支为正式版 FlightLink Desktop 1.0。
+> 旧版 v0.1 Web 前端保留在 `old-version-0.1` 分支。
 
 ---
 
@@ -16,12 +16,12 @@ FlightLink 1.0 面向运维与飞控观测场景的 **Windows 原生桌面客户
 - **实时监控与双通道日志**
   - 区分整机三组件（`flightlink-api`、`flightlink-agent`、`flightlink-archive`）与每组独立三服务（`Router`、`MAVProxy 会话`、`安全组`），状态、观测时间与过期标记独立展示。
   - 12 张遥测卡片严格区分 `null`（显示 `—`）与真实 `0` / `0.0` / `false`；地面站指令区只读观测。
-  - 500 行增量环形缓冲日志，支持「暂停滚动」「清屏」「暂停实时更新」三开关互不干扰（且均不中断后台归档与已受理操作追踪）。
+  - 首屏显示最新 100 行，详情限定本次 Router 运行。500 行增量环形缓冲日志，支持「暂停滚动」「清屏」「暂停实时更新」三开关互不干扰（且均不中断后台归档与已受理操作追踪）。
 - **可追踪的异步管理操作**
   - 管理员可执行端口组新建、编辑（支持 `PATCH ?dry_run=true` 预演）、删除、Router 启停/重启及同步安全组；只读账号（`viewer`）禁止写操作，但仍可同步本机历史归档。
   - 严格落实 `Idempotency-Key` 防重、`If-Match`（ETag）防并发覆盖、`202` 操作步骤轮询、`409/412/422` 精细错误处理及 `needs_verification` 核验重试。
 - **后台自动归档与系统托盘**
-  - 登录后自动按 `ecs_instance_id` 隔离轮询 `/archive/changes`，将封存切片原子落盘并校验 SHA-256 至本地文档目录，云端 7 天到期或删组均不影响本地副本。
+  - 登录后自动按 `ecs_instance_id` 隔离轮询 `/archive/changes`，将封存切片原子落盘并校验 SHA-256 至本地文档目录，云端到期（默认 14 天）或删组均不影响本地副本。
   - 点击右上角 `×` 时弹窗询问「后台运行」或「完全退出」：选择「后台运行」将最小化至 Windows 任务栏右下角小图标，后台持续自动归档，左键点击小图标可随时恢复主界面，右键支持快速打开或完全退出。
 
 ### 技术架构与目录结构
@@ -42,18 +42,15 @@ FlightLink 1.0 面向运维与飞控观测场景的 **Windows 原生桌面客户
 普通用户无需配置 Python 或编译源码，直接下载安装即可使用：
 
 ### 1. 下载安装包
-前往 GitHub Releases 页面下载最新版 Windows 安装程序：
-- **Release 页面**：[FlightLinkDesktop-v1.0](https://github.com/Lehuang0212/FlightLink-fronted/releases/tag/FlightLinkDesktop-v1.0)
-- **直接下载**：[`FlightLinkDesktop-v1.0-Setup.exe`](https://github.com/Lehuang0212/FlightLink-fronted/releases/download/FlightLinkDesktop-v1.0/FlightLinkDesktop-v1.0-Setup.exe)
-- **校验文件**：[`SHA256SUMS.txt`](https://github.com/Lehuang0212/FlightLink-fronted/releases/download/FlightLinkDesktop-v1.0/SHA256SUMS.txt)
+发布后可从 [GitHub Releases](https://github.com/Lehuang0212/FlightLink-fronted/releases) 获取安装包及同版本摘要文件。升级安装保留原 AppId、Windows 凭据、本机归档、已校验文件和删除记录。详情见 [1.2.0 版本说明](docs/desktop/v1.2.0.md)。
 
 可选：在 PowerShell 中核对安装包 SHA-256：
 ```powershell
-Get-FileHash .\FlightLinkDesktop-v1.0-Setup.exe -Algorithm SHA256
+Get-FileHash .\FlightLinkDesktop-v1.2.0-Setup.exe -Algorithm SHA256
 ```
 
 ### 2. 一键安装与启动
-1. 双击运行 `FlightLinkDesktop-v1.0-Setup.exe`，按向导完成安装（默认安装到当前用户目录，无需管理员权限，可勾选创建桌面快捷方式）。
+1. 双击运行 `FlightLinkDesktop-v1.2.0-Setup.exe`，按向导完成安装（默认安装到当前用户目录，无需管理员权限，可勾选创建桌面快捷方式）。
 2. 安装完成后勾选立即启动，或从桌面 / 开始菜单打开 **FlightLink Desktop**。
 
 ### 3. 连接 ECS 与日常使用
@@ -136,13 +133,13 @@ ssh -N -L 8000:127.0.0.1:8000 <user>@<ecs-ip>
    ```powershell
    winget install --id JRSoftware.InnoSetup --scope user --silent --accept-package-agreements --accept-source-agreements
    ```
-2. 执行安装包构建脚本（默认版本标签 `FlightLinkDesktop-v1.0` / `1.0.0`，支持自定义参数）：
+2. 执行安装包构建脚本（默认版本标签 `FlightLinkDesktop-v1.2.0` / `1.2.0`，支持自定义标签，版本须与 pyproject.toml 一致）：
    ```powershell
-   .\.venv\Scripts\python.exe scripts\build_installer.py FlightLinkDesktop-v1.0 1.0.0
+   .\.venv\Scripts\python.exe scripts\build_installer.py FlightLinkDesktop-v1.2.0 1.2.0
    ```
 - 输出产物：
-  - `dist\release\FlightLinkDesktop-v1.0-Setup.exe`
-  - `dist\release\SHA256SUMS.txt`
+  - `dist\release\FlightLinkDesktop-v1.2.0-Setup.exe`
+  - `dist\release\SHA256SUMS-FlightLinkDesktop-v1.2.0.txt`
 
 ---
 
