@@ -1,0 +1,83 @@
+name: Publish FlightLink Desktop 1.2.0
+on:
+  push:
+    branches: [release/desktop-1.2.0]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 404f0727adf9518e95e8cb62fb38236f49106554
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Build and smoke-test Windows x64
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE) { exit 1 }
+          .\.venv\Scripts\python.exe -m pip install ".[build]"
+          if ($LASTEXITCODE) { exit 1 }
+          .\.venv\Scripts\python.exe scripts/build_windows.py
+          if ($LASTEXITCODE) { exit 1 }
+          .\.venv\Scripts\python.exe scripts/build_installer.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-release
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-release
+      - name: Verify assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=FlightLinkDesktop-v1.2.0
+          head -n2 "SHA256SUMS-$tag.txt" | sha256sum -c -
+          unzip -p "$tag-win64-portable.zip" FlightLinkDesktop/FlightLinkDesktop.exe | sha256sum | cut -d' ' -f1 | grep -Fix "$(tail -1 "SHA256SUMS-$tag.txt" | cut -d' ' -f1)"
+          cat > notes.md <<'NOTES'
+          ## FlightLink Desktop v1.2.0 (Windows x64)
+          
+          ### 监测与链路
+          
+          - 飞控离线时清空 12 张遥测卡片，保留真实零值。丢包统计不可靠时不显示误导性百分比。
+          - 收发速率统一为 KB/s，分方向标注回环观测、UDP 估算或 TCP 计数。没有可靠来源时显示“—”。
+          - 两段链路独立显示连接状态和流光。减少遥测卡片重复刷新和日志滚动开销。
+          
+          ### 实时日志与历史归档
+          
+          - 首屏显示最近 100 行。清屏只影响本次登录下的本机显示，旧请求不再回填。
+          - 按 Router 运行轮次隔离详情日志，修复封存后正文未更新、历史翻页遗漏和展开项丢失。
+          - 保留本机删除标记、文件校验和后台自动保存。云端默认保留 14 天。
+          
+          ### 升级与验证
+          
+          - 建议先升级 FlightLink 后端至 1.2.0，再覆盖安装桌面端并重新登录。旧服务仅支持部分新功能。
+          - 桌面端本地测试 53 项通过，独立 Qt Quick 测试 29 项通过。实际拖动性能、覆盖安装和真实链路速率仍需现场验证。
+          
+          ### 下载
+          
+          - 安装包 `FlightLinkDesktop-v1.2.0-Setup.exe`
+          - 便携版 `FlightLinkDesktop-v1.2.0-win64-portable.zip`
+          - 校验文件 `SHA256SUMS-FlightLinkDesktop-v1.2.0.txt`
+          
+          > 系统要求 Windows 10/11 x64
+          
+          NOTES
+          gh release create "$tag" "$tag-Setup.exe" "$tag-win64-portable.zip" "SHA256SUMS-$tag.txt" --title "$tag" --target 404f0727adf9518e95e8cb62fb38236f49106554 --notes-file notes.md --latest
